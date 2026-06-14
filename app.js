@@ -211,11 +211,6 @@ function runSimulation(c) {
   const cartonsPerHour = cartons / (idealBatchTime / 3600);
   const targetMet = sBox <= c.targetT + 1e-9;
 
-  /* back-solve takt → required move time (drop time fixed) to hit the target */
-  const suggestedTakt = (c.targetT * totalBoxes - totalWait) / (boxesPerSide + maxStation);
-  const suggestedMove = suggestedTakt - c.tDrop;
-  const requiredBeltSpeed = suggestedMove > 0 ? cellPitchM / suggestedMove : Infinity;
-
   /* ---- 8. refill analysis (analytic) ---- */
   const cap = c.capacity;
   const mags = [];
@@ -243,7 +238,7 @@ function runSimulation(c) {
     idealBatchTime, allDoneTime, beltDoneTime, totalWait, pushWait, produceBatchTime,
     robotCycle, robotGates, taktTime,
     cellPitchM, beltSpeed, beltOk, sBox, cartonsPerHour,
-    targetMet, suggestedTakt, suggestedMove, requiredBeltSpeed, firesTotal, mags, cap,
+    targetMet, firesTotal, mags, cap,
     totalRefills, opUtil, recommendedOps,
   });
   return res;
@@ -349,10 +344,9 @@ function initControls() {
   $('handoff').addEventListener('change', e => { cfg.handoff = e.target.value; recompute(); });
 
   $('apply-takt').addEventListener('click', () => {
-    if (sim && sim.valid && isFinite(sim.suggestedMove) && sim.suggestedMove > 0.02) {
-      const v = Math.max(0.05, Math.round(sim.suggestedMove * 20) / 20);
-      cfg.tMove = v; $('tMove').value = v; $('tMove-n').value = v;
-      $('tMove-v').textContent = v.toFixed(2) + ' s';
+    const sg = sim && sim.valid && sim.suggest;
+    if (sg && sg.feasible) {
+      setRangeVal('tMove', Math.max(0.02, Math.round(sg.tMove * 100) / 100));
       recompute();
     }
   });
@@ -380,8 +374,27 @@ function initControls() {
 /* ============================================================
    RECOMPUTE + RENDER
    ============================================================ */
+/* Numerically find the conveyor move time that hits the target s/SKU (batch
+   average), re-running the full sim. s/SKU rises monotonically with move time,
+   so binary-search the largest move time that still meets the target. */
+function backSolveMove(targetT) {
+  const sBoxAt = tm => runSimulation(Object.assign({}, cfg, { tMove: tm })).sBox;
+  const lo0 = 0.02, hi0 = 6;
+  const pitch = (cfg.pitchMm + cfg.gapMm) / 1000;
+  const floor = sBoxAt(lo0);                       // fastest belt → best achievable s/SKU
+  if (floor > targetT + 1e-6) return { feasible: false, floor };
+  if (sBoxAt(hi0) <= targetT) return { feasible: true, tMove: hi0, beltSpeed: pitch / hi0 };
+  let lo = lo0, hi = hi0;
+  for (let i = 0; i < 22; i++) {
+    const mid = (lo + hi) / 2;
+    if (sBoxAt(mid) <= targetT) lo = mid; else hi = mid;
+  }
+  return { feasible: true, tMove: lo, beltSpeed: pitch / lo };
+}
+
 function recompute() {
   sim = runSimulation(cfg);
+  if (sim.valid) sim.suggest = backSolveMove(cfg.targetT);
 
   const bpl = cfg.sides * cfg.cols, pc = cfg.layers * bpl;
   $('geo-derived').textContent = `${bpl} SKUs/layer · ${pc} SKUs/carton · ${cfg.sides * cfg.variants.length} magazines (${cfg.variants.length}/side × ${cfg.sides} sides)`;
@@ -416,10 +429,11 @@ function renderBacksolve() {
     `current ${sim.sBox.toFixed(3)} s/SKU  ·  target ${cfg.targetT.toFixed(2)}`,
     ok ? `✓ target met` : `✗ too slow`,
   ];
-  if (sim.suggestedMove > 0.02)
-    lines.push(`suggested move ≤ ${sim.suggestedMove.toFixed(2)} s (takt ${sim.suggestedTakt.toFixed(2)}) → belt ${sim.requiredBeltSpeed.toFixed(2)} m/s`);
-  else
-    lines.push(`✗ drop + robot time alone exceed the budget`);
+  const sg = sim.suggest;
+  if (sg && sg.feasible)
+    lines.push(`set move ≤ ${sg.tMove.toFixed(2)} s → belt ${sg.beltSpeed.toFixed(2)} m/s`);
+  else if (sg)
+    lines.push(`✗ belt can't reach it — floor ${sg.floor.toFixed(3)} s/SKU (add robots / faster place / less push-off)`);
   el.textContent = lines.join('\n');
 }
 
@@ -738,7 +752,11 @@ function renderWarnings() {
   const items = [];
 
   if (!sim.targetMet) {
-    items.push(`<div class="warn-item bad"><b>Below target.</b> ${sim.sBox.toFixed(2)} s/SKU vs target ${cfg.targetT.toFixed(2)}. ${sim.suggestedTakt > 0.05 ? `Drop takt to ≤ ${sim.suggestedTakt.toFixed(2)} s (belt ${sim.requiredBeltSpeed.toFixed(2)} m/s) — or reduce layer transfer.` : `Layer-transfer time alone exceeds the budget; relax the target or speed up the robot handoff.`}</div>`);
+    const sg = sim.suggest;
+    const tip = sg && sg.feasible
+      ? `Set conveyor move ≤ ${sg.tMove.toFixed(2)} s (belt ${sg.beltSpeed.toFixed(2)} m/s).`
+      : `Belt speed alone can't reach it — floor ≈ ${sg ? sg.floor.toFixed(2) : '?'} s/SKU. Add robots, speed up placement, or lower push-off time.`;
+    items.push(`<div class="warn-item bad"><b>Below target.</b> ${sim.sBox.toFixed(2)} s/SKU vs target ${cfg.targetT.toFixed(2)}. ${tip}</div>`);
   } else {
     items.push(`<div class="warn-item ok"><b>Target met.</b> ${sim.sBox.toFixed(2)} s/SKU ≈ ${fmt(sim.cartonsPerHour, 0)} cartons/h.</div>`);
   }
