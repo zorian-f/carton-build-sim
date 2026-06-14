@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Magazine Sequencing Simulator — mixed-carton build</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div class="app">
+
+  <!-- ============ CONTROL PANEL ============ -->
+  <aside class="panel">
+    <h1>Magazine Sequencing Simulator</h1>
+    <div class="sub">Mixed-carton build feasibility · 5 layers × 2 rows × 3 SKUs</div>
+
+    <details class="group" open>
+      <summary>Recipe (SKUs per carton)</summary>
+      <div class="body">
+        <div id="variants"></div>
+        <button class="tiny ghost" id="add-variant">+ add variant</button>
+        <div id="recipe-sum" class="recipe-sum"></div>
+        <div class="hint">One magazine per variant per side. Heavy variants repeated in a single row force that magazine to drop twice (serialized) — the model shows the cost.</div>
+      </div>
+    </details>
+
+    <details class="group">
+      <summary>Carton geometry</summary>
+      <div class="body">
+        <label class="row"><span class="lab">Layers per carton</span><input type="number" id="layers" min="1" max="12" step="1"></label>
+        <label class="row"><span class="lab">Rows / sides per layer</span><input type="number" id="sides" min="1" max="4" step="1"></label>
+        <label class="row"><span class="lab">SKUs per row (per side)</span><input type="number" id="cols" min="1" max="6" step="1"></label>
+        <div class="hint" id="geo-derived"></div>
+      </div>
+    </details>
+
+    <details class="group" open>
+      <summary>Throughput &amp; timing</summary>
+      <div class="body">
+        <label class="row"><span class="lab">Robots / cartons in batch</span><input type="number" id="cartons" min="1" max="24" step="1"></label>
+        <label class="row with-range"><span class="lab">Conveyor move time <b id="tMove-v"></b> <small>(index 1 pitch, belt moving)</small></span>
+          <div class="rangewrap"><input type="range" id="tMove" min="0.05" max="2" step="0.05"><input type="number" id="tMove-n" min="0.02" max="4" step="0.05"></div></label>
+        <label class="row with-range"><span class="lab">SKU drop time <b id="tDrop-v"></b> <small>(fall from magazine, belt still)</small></span>
+          <div class="rangewrap"><input type="range" id="tDrop" min="0" max="2" step="0.05"><input type="number" id="tDrop-n" min="0" max="4" step="0.05"></div></label>
+        <label class="row with-range"><span class="lab">Push-off time / layer <b id="tPush-v"></b> <small>(off belt at robot, overlaps drops)</small></span>
+          <div class="rangewrap"><input type="range" id="tPush" min="0" max="6" step="0.1"><input type="number" id="tPush-n" min="0" max="20" step="0.1"></div></label>
+        <label class="row with-range"><span class="lab">Robot place time / layer <b id="tLayer-v"></b></span>
+          <div class="rangewrap"><input type="range" id="tLayer" min="0" max="20" step="0.1"><input type="number" id="tLayer-n" min="0" max="60" step="0.1"></div></label>
+        <label class="row"><span class="lab">Production order</span>
+          <select id="order">
+            <option value="layer">Layer-major (each layer ×6)</option>
+            <option value="carton">Carton-major (full carton, then next)</option>
+          </select></label>
+        <label class="row"><span class="lab">Robot handoff</span>
+          <select id="handoff">
+            <option value="sync">Synchronized push-down (all 6)</option>
+            <option value="independent">Independent per robot</option>
+          </select></label>
+        <div class="hint">6 robots in series place layers in parallel. Cycle = max(time to assemble a set of layers, robot place time). Synchronized push-down needs the conveyor to stage all layers at once; throughput is the same as independent handoff.</div>
+      </div>
+    </details>
+
+    <details class="group" open>
+      <summary>Conveyor / belt</summary>
+      <div class="body">
+        <label class="row"><span class="lab">SKU pitch along travel (mm)</span><input type="number" id="pitchMm" min="20" max="600" step="1"></label>
+        <label class="row"><span class="lab">Gap between SKUs (mm)</span><input type="number" id="gapMm" min="0" max="300" step="1"></label>
+        <label class="row"><span class="lab">Max belt speed (m/s)</span><input type="number" id="maxBeltSpeed" min="0.05" max="5" step="0.05"></label>
+        <div class="hint" id="belt-derived"></div>
+      </div>
+    </details>
+
+    <details class="group" open>
+      <summary>Target (back-solve)</summary>
+      <div class="body">
+        <label class="row"><span class="lab">Target output <b>s / SKU</b></span><input type="number" id="targetT" min="0.05" max="10" step="0.05"></label>
+        <div id="backsolve" class="recipe-sum"></div>
+        <button class="tiny" id="apply-takt" style="margin-top:8px;">Apply suggested move time</button>
+      </div>
+    </details>
+
+    <details class="group">
+      <summary>Magazine capacity &amp; refill</summary>
+      <div class="body">
+        <label class="row"><span class="lab">Magazine capacity (SKUs)</span><input type="number" id="capacity" min="1" max="500" step="1"></label>
+        <label class="row"><span class="lab">Refill time per magazine (s)</span><input type="number" id="tRefill" min="0" max="600" step="1"></label>
+        <label class="row"><span class="lab">Refill operators</span><input type="number" id="operators" min="0" max="12" step="1"></label>
+        <label class="row"><span class="lab">Refill trigger (% left)</span><input type="number" id="refillThreshold" min="1" max="100" step="1"></label>
+        <div class="hint">Consumption per magazine is checked against what one operator can refill in time; the per-magazine table and warnings flag any magazine that drains faster than it can be topped up.</div>
+      </div>
+    </details>
+  </aside>
+
+  <!-- ============ STAGE ============ -->
+  <main class="stage">
+    <div class="toolbar">
+      <button class="primary" id="play">▶ Play</button>
+      <button id="step">⏭ Step</button>
+      <button id="reset">↺ Reset</button>
+      <span class="clock" id="clock">0.0 s</span>
+      <label class="pill">speed <input type="range" id="speed" min="0.25" max="20" step="0.25" value="1" style="width:90px;vertical-align:middle"> <b id="speed-v">1×</b></label>
+      <span class="speedbtns">
+        <button class="tiny" data-speed="1">1×</button>
+        <button class="tiny" data-speed="2">2×</button>
+        <button class="tiny" data-speed="4">4×</button>
+        <button class="tiny" data-speed="8">8×</button>
+      </span>
+      <span class="grow"></span>
+      <span class="pill" id="pos-pill">—</span>
+      <span class="pill" id="rate-pill">—</span>
+    </div>
+
+    <div class="cards" id="cards"></div>
+
+    <div class="viz">
+      <div class="canvas-wrap">
+        <canvas id="stage-canvas"></canvas>
+        <div class="canvas-tools">
+          <button class="tiny" id="zoom-in" title="zoom in">＋</button>
+          <button class="tiny" id="zoom-out" title="zoom out">－</button>
+          <button class="tiny" id="zoom-fit" title="fit whole layout">Fit</button>
+          <span class="canvas-hint">drag to pan · scroll to zoom</span>
+        </div>
+      </div>
+
+      <div class="gantt-label">Discharge stream (one side) — each block = one SKU leaving to the robots, coloured by variant; layer boundaries marked. Line = playhead. Click to scrub.</div>
+      <svg id="gantt-svg" viewBox="0 0 1180 96" preserveAspectRatio="none"></svg>
+
+      <div class="warnings" id="warnings"></div>
+
+      <details class="group">
+        <summary>Per-magazine load (across full batch)</summary>
+        <div class="body" id="mag-table"></div>
+      </details>
+
+      <details class="group">
+        <summary>Model &amp; assumptions</summary>
+        <div class="body" style="font-size:12px;color:var(--muted);line-height:1.6">
+          <p><b>Confirmed setup:</b> one shared magazine line feeds all robots; each side is a <b>one-way belt</b> (no reversal) with magazines in fixed order, robot/discharge at the front (A) end; both sides run in parallel.</p>
+          <p><b>Staggered-stream sequencing:</b> a box for stream position <i>i</i> from a magazine <i>d</i> pitches behind the discharge is dropped at takt <code>i − d</code>. Back magazines drop earlier, front later, so boxes converge into one contiguous, correctly-ordered chain — <b>any mix, no belt reversal.</b> Throughput is takt-limited: one SKU per takt per side.</p>
+          <p><b>Takt</b> = conveyor move time (belt indexes one pitch) + SKU drop time (belt still while the box falls). <b>Belt speed</b> = (SKU pitch + gap) ÷ <i>move time</i> — the speed only while indexing.</p>
+          <p><b>Robots:</b> the belt runs past the robots in series; each robot owns one carton and takes every 6th layer. When its layer reaches the robot it is pushed off the belt into the robot's <b>waiting</b> buffer (visible hand-off), advances to the <b>station</b>, and the robot places it (place time). The buffer lets the belt keep flowing past a busy robot; the belt only holds if a buffer is still full when the next owned layer arrives (back-pressure). <b>Batch time</b> = when all cartons are placed, governed by <code>max(belt rate, robot rate)</code>.</p>
+          <p><b>Refill</b> is an analytic check: each magazine's draw rate vs what one operator can top up in the refill time; flags magazines that drain too fast and operator under-staffing.</p>
+          <p>This is a <b>sequencing / feasibility</b> tool — timings are your estimates, not physics. The stage is a <b>pan/zoom canvas</b> (drag to pan, scroll to zoom, Fit to reset). Magazines are one-per-variant-per-side (A front … E back); duplicates for heavy variants are an easy extension.</p>
+        </div>
+      </details>
+    </div>
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

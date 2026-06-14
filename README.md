@@ -1,0 +1,125 @@
+# Magazine Sequencing Simulator
+
+A feasibility / sequencing tool for the mixed-carton build cell. Hand-loaded
+**magazines** drop single SKUs onto a **one-way side belt**; the belt indexes
+the boxes to the robot, which places a **layer** into the **carton**.
+
+This is a **sequencing model, not a physics simulation** — it answers
+*"given these step-time estimates and this recipe, what throughput and belt
+speed do we get, can we sequence any mix without reversing the belt, and where
+is the bottleneck?"*
+
+## Run it
+
+Open `index.html` in any modern browser (double-click, or `open index.html`).
+No install, no server, no dependencies.
+
+## The plant model (confirmed)
+
+- Carton = **5 layers × 2 rows × 3 SKUs = 30 SKUs**. SKU = 185 × 120 × 39 mm.
+- Up to **5 variants**, mixed per a **recipe** (counts sum to the carton size).
+- **One magazine per variant per side → 10 magazines**, in **fixed order**
+  along each belt: **A at the front (discharge / robot end) … E at the back**.
+- **One shared line feeds all 6 robots/cartons.** Each layer is built 6× → a
+  batch = 6 × 30 = 180 SKUs. Both sides run in parallel.
+- Each side belt is **one-directional — it never reverses.**
+
+## Staggered-stream sequencing (the key idea)
+
+Because the belt only moves forward, you sequence by **drop timing**, not belt
+direction. Number each magazine by its distance from the discharge in box
+pitches (A = 1 … E = 5). A box that should leave at stream position `i` from a
+magazine `d` pitches back is dropped at:
+
+```
+drop takt(i) = i − d        (discharge takt = i + maxStation)
+```
+
+Back magazines drop **earlier**, front magazines **later**, so the boxes
+converge into one **contiguous, correctly-ordered chain** at the robot — for
+**any mix, with no belt reversal.** (Verified in the model: the reconstructed
+discharge order always equals the intended stream order.) Random/simultaneous
+dropping is what causes gaps and wrong order; the staggered schedule fixes it.
+
+Consequences:
+- Throughput is **takt-limited**: one SKU per takt per side, both sides parallel.
+- A **repeated variant costs no extra time** (its boxes simply drop at two
+  different takts).
+- One-time **priming latency** = `maxStation × takt` before the first discharge.
+
+### Belt speed & throughput
+
+```
+takt        = conveyor move time + SKU drop time
+cell pitch  = SKU pitch + gap
+belt speed  = cell pitch ÷ move time           [m/s]   (only while indexing; flagged vs a max)
+batch time  = time until all cartons are placed   (max of belt rate, robot rate)
+output      = batch time ÷ total SKUs             [s per SKU]
+```
+
+The **"takt one SKU further"** motion is the takt time × cell pitch.
+
+### Robot stage (one belt, in series, back-pressure)
+
+The assembled layers ride **one belt past the robots in series** (spatial
+simulation). Robot *r* owns carton *r* and takes every `cartons`-th layer. When
+a layer's lead reaches robot *r* it is **pushed off the belt** into that robot's
+**waiting** buffer (the belt keeps flowing past — pass-by), advances to the
+**station**, and is placed (`place time`). The buffer is 1 layer deep, so the
+belt only **holds** (back-pressure) if a robot's buffer is still full when its
+next owned layer arrives.
+
+Effect: each robot must place faster than its layers arrive
+(`place time < cartons × cols × takt`). If not, the **robots gate** and the batch
+finishes later (the belt delivers, but placements lag); otherwise the **belt
+gates**. The warning panel states which case you're in.
+
+### Alternative strategy (discussed, not implemented)
+
+**Block drop** — when a row's variants happen to sit at adjacent magazines in
+the right order, drop all three at once and index the block out as a unit
+(~1 index/row instead of ~3). Faster, but with 3-of-5 magazines varying per row
+it rarely aligns for mixed recipes and degrades back to staggering. Worth it
+only if recipes / magazine layout are biased to create alignments.
+
+### Capacity & refill (analytic)
+
+Each magazine's draw rate is compared with what one operator can top up within
+the refill time. The tool flags magazines that **drain faster than they can be
+refilled** (→ add a 2nd magazine for that variant, raise capacity, or refill
+faster) and **operator under-staffing** (with a recommended head-count). The
+on-belt fill bars show idealised cyclic depletion/refill.
+
+## Reading the screen
+
+The stage is a **pan/zoom canvas** (drag to pan, scroll to zoom, **Fit** to reset)
+so the whole machine can be drawn full-size.
+
+- **Top-down belts** (one per side): magazines in fixed order (A nearest the
+  discharge), the active magazine highlighted as it drops, colored SKUs riding
+  forward, then continuing past the robots.
+- **Robots in series**: the belt runs past all robots; each robot owns one carton
+  and takes every 6th layer. When a layer reaches its robot it is **pushed off the
+  belt** (visible hand-off) into the **waiting** block-of-6 buffer, advances to the
+  **station** block-of-6, and the robot places it — green ring = ready, red ring +
+  countdown = placing. The buffer lets the belt flow past a busy robot; the belt
+  only holds if a buffer is still full when the next owned layer arrives.
+- **Discharge-stream timeline**: each block = one SKU leaving, colored by
+  variant, layer boundaries marked; click to scrub.
+- **Cards / warnings / per-magazine table**: throughput, belt speed vs max,
+  target verdict, and refill feasibility.
+
+## Known simplifications (next-iteration candidates)
+
+- One magazine per variant per side; duplicates for heavy variants (the fix
+  when a magazine starves) are an easy extension — the schedule is data-driven.
+- Magazine spacing assumed one box-pitch; depletion/refill shown idealised.
+- Within-row order = magazine order (A leads); any order is feasible.
+- All cartons in a batch share one recipe.
+
+## Files
+
+- `index.html` — layout & controls
+- `app.js` — model + simulation + rendering (model is unit-testable under Node:
+  `require('./app.js')` exposes `runSimulation`, `spreadSequence`, `defaultCfg`)
+- `style.css` — styling
