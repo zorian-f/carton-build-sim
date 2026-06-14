@@ -303,12 +303,17 @@ function bindNumber(id, key) {
   const el = $(id); el.value = cfg[key];
   el.addEventListener('input', () => { cfg[key] = +el.value; recompute(); });
 }
-function bindRange(key) {
+function setRangeVal(key, val) {
+  cfg[key] = val;
   const r = $(key), n = $(key + '-n'), lab = $(key + '-v');
-  const set = val => { cfg[key] = val; r.value = val; n.value = val; if (lab) lab.textContent = val.toFixed(2) + ' s'; };
-  set(cfg[key]);
-  r.addEventListener('input', () => { set(+r.value); recompute(); });
-  n.addEventListener('input', () => { set(+n.value); recompute(); });
+  if (r) r.value = val;
+  if (n) n.value = val;
+  if (lab) lab.textContent = val.toFixed(2) + ' s';
+}
+function bindRange(key) {
+  setRangeVal(key, cfg[key]);
+  $(key).addEventListener('input', () => { setRangeVal(key, +$(key).value); recompute(); });
+  $(key + '-n').addEventListener('input', () => { setRangeVal(key, +$(key + '-n').value); recompute(); });
 }
 
 function initControls() {
@@ -326,6 +331,16 @@ function initControls() {
   bindRange('tDrop');
   bindRange('tPush');
   bindRange('tLayer');
+
+  // belt speed (m/s) ↔ conveyor move time (s): editing one recalculates the other
+  $('beltSpeed').addEventListener('input', () => {
+    const v = +$('beltSpeed').value;
+    if (v > 0 && isFinite(v)) {
+      const pitch = (cfg.pitchMm + cfg.gapMm) / 1000;
+      setRangeVal('tMove', Math.max(0.02, Math.min(6, Math.round((pitch / v) * 1000) / 1000)));
+      recompute();
+    }
+  });
 
   $('order').value = cfg.order;
   $('order').addEventListener('change', e => { cfg.order = e.target.value; recompute(); });
@@ -380,6 +395,10 @@ function recompute() {
   $('belt-derived').textContent = sim.valid
     ? `cell pitch ${(pitch * 1000).toFixed(0)} mm · takt ${(cfg.tMove + cfg.tDrop).toFixed(2)} s · belt speed ${sim.beltSpeed.toFixed(2)} m/s ${sim.beltOk ? '≤' : '>'} max ${cfg.maxBeltSpeed.toFixed(2)}`
     : `cell pitch ${(pitch * 1000).toFixed(0)} mm`;
+  // reflect the derived belt speed back into its input (unless the user is editing it)
+  const bsEl = $('beltSpeed');
+  if (bsEl && sim.valid && isFinite(sim.beltSpeed) && document.activeElement !== bsEl)
+    bsEl.value = sim.beltSpeed.toFixed(2);
 
   if (playT > (sim.idealBatchTime || 0)) playT = 0;
   renderBacksolve();
