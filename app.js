@@ -190,9 +190,12 @@ function runSimulation(c) {
   let allDoneTime = beltDoneTime;
   for (let r = 0; r < cartons; r++) { const last = robotBusy[r][robotBusy[r].length - 1]; if (last) allDoneTime = Math.max(allDoneTime, last.end); }
   const idealBatchTime = allDoneTime;                     // all cartons placed
+  // bottleneck: who is the slower stage (layers per second)?
+  const beltLayerRate = beltDoneTime > 0 ? builds.length / beltDoneTime : 0;   // belt delivery
+  const robotLayerRate = c.tLayer > 0 ? cartons / c.tLayer : Infinity;          // parallel placing
+  const robotGates = robotLayerRate < beltLayerRate - 1e-9;
   const produceBatchTime = cartons * cols * (c.tMove + Math.max(c.tDrop, tPush));
   const robotCycle = Math.max(produceBatchTime, c.tLayer);
-  const robotGates = allDoneTime > beltDoneTime + 0.5;
 
   /* ---- 6. magazine fire totals ---- */
   const nMags = sides * nV;
