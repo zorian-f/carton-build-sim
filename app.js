@@ -29,7 +29,7 @@ function defaultCfg() {
     tMove: 0.3,        // s for the belt to index one pitch (belt moving)
     tDrop: 0.2,        // s for a SKU to fall from the magazine (belt still)
     tPush: 1.0,        // s to push a layer off the belt at a robot (overlaps drops)
-    tLayer: 0.6,       // s for a robot to place one layer
+    tLayer: 12,        // s for a robot to place one layer
     order: 'layer',
     handoff: 'sync',   // 'sync' = synchronized push-down of all robots; 'independent'
     targetT: 0.5,      // target s / SKU (finished output)
