@@ -147,50 +147,52 @@ function runSimulation(c) {
     robotLayers[r].push({ build: k, layer: builds[k].layer, targetAdv: k * cols + maxStation - cR(r) });
   }
 
-  const startTime = [], advAfter = [], isAdv = [], advTime = [];
-  const robotBusy = Array.from({ length: cartons }, () => []);   // {start,end,layer,tp}
-  const pulls = Array.from({ length: cartons }, () => []);        // {layer,tp,placeStart,placeEnd,build}
+  const tPush = Math.max(0, c.tPush);
+  const startTime = [], advAfter = [], dwellArr = [], moveStartAt = [];
+  const robotBusy = Array.from({ length: cartons }, () => []);    // {start,end,layer,tp}
+  const pulls = Array.from({ length: cartons }, () => []);         // {layer,tp,placeStart,placeEnd,build}
   const buildPullTime = new Array(builds.length).fill(Infinity);
   const bufferFree = new Array(cartons).fill(0);
   const lastPlaceEnd = new Array(cartons).fill(0);
   const nextIdx = new Array(cartons).fill(0);
-  let advance = 0, time = 0, pending = builds.length, totalWait = 0, nWaits = 0;
+  let advance = 0, time = 0, pending = builds.length, totalWait = 0, pushWait = 0;
   const maxAdvance = builds.length * cols + maxStation + robotSpacing * cartons + 12;
   let guard = 0;
   while (pending > 0 && guard < 500000) {
     guard++;
-    let blocked = false;
+    // belt stands still for this takt's dwell: SKU drop (tDrop) AND any push-off
+    // at this cell — the belt cannot index until the longest of them finishes.
+    let dwellEnd = time + c.tDrop;
     for (let r = 0; r < cartons; r++) {
-      if (nextIdx[r] >= robotLayers[r].length) continue;
       const nl = robotLayers[r][nextIdx[r]];
-      if (nl.targetAdv !== advance) continue;
-      if (bufferFree[r] <= time + 1e-9) {
-        const tp = time;
-        const placeStart = Math.max(tp, lastPlaceEnd[r]);
-        const placeEnd = placeStart + c.tLayer;
-        pulls[r].push({ layer: nl.layer, tp, placeStart, placeEnd, build: nl.build });
-        robotBusy[r].push({ start: placeStart, end: placeEnd, layer: nl.layer, tp });
-        buildPullTime[nl.build] = tp;
-        bufferFree[r] = placeStart;                  // buffer frees when layer → station
-        lastPlaceEnd[r] = placeEnd;
-        nextIdx[r]++; pending--;
-      } else {
-        blocked = true;                              // buffer full → belt can't advance
-      }
+      if (!nl || nl.targetAdv !== advance) continue;
+      const pushStart = Math.max(time, bufferFree[r]);   // wait for the waiting buffer to free
+      const pushEnd = pushStart + tPush;                  // push-off needs the belt still
+      if (pushStart > time) totalWait += pushStart - time; // belt held (buffer back-pressure)
+      if (pushEnd - time > c.tDrop) pushWait += (pushEnd - time) - c.tDrop; // extra still time vs a plain drop
+      dwellEnd = Math.max(dwellEnd, pushEnd);
+      const placeStart = Math.max(pushEnd, lastPlaceEnd[r]);
+      const placeEnd = placeStart + c.tLayer;
+      pulls[r].push({ layer: nl.layer, tp: pushStart, placeStart, placeEnd, build: nl.build });
+      robotBusy[r].push({ start: placeStart, end: placeEnd, layer: nl.layer, tp: pushStart });
+      buildPullTime[nl.build] = pushStart;
+      bufferFree[r] = placeStart;                         // buffer frees when layer → station
+      lastPlaceEnd[r] = placeEnd;
+      nextIdx[r]++; pending--;
     }
-    startTime.push(time); advAfter.push(advance); isAdv.push(!blocked);
-    if (blocked) { time += taktTime; totalWait += taktTime; nWaits++; }
-    else { advTime[advance] = time; advance += 1; time += taktTime; }
+    startTime.push(time); advAfter.push(advance); dwellArr.push(dwellEnd - time);
+    moveStartAt[advance] = dwellEnd;                      // belt starts indexing from `advance`
+    time = dwellEnd + c.tMove;                            // dwell, then index one pitch
+    advance += 1;
     if (advance > maxAdvance) break;
   }
-  startTime.push(time); advAfter.push(advance); isAdv.push(false);
-  const beltDoneTime = time;                          // belt delivered every layer
+  const beltDoneTime = time;                              // belt delivered every layer
   let allDoneTime = beltDoneTime;
   for (let r = 0; r < cartons; r++) { const last = robotBusy[r][robotBusy[r].length - 1]; if (last) allDoneTime = Math.max(allDoneTime, last.end); }
-  const idealBatchTime = allDoneTime;                 // all cartons placed
-  const produceBatchTime = cartons * cols * taktTime;
+  const idealBatchTime = allDoneTime;                     // all cartons placed
+  const produceBatchTime = cartons * cols * (c.tMove + Math.max(c.tDrop, tPush));
   const robotCycle = Math.max(produceBatchTime, c.tLayer);
-  const robotGates = c.tLayer > produceBatchTime + 1e-9;
+  const robotGates = allDoneTime > beltDoneTime + 0.5;
 
   /* ---- 6. magazine fire totals ---- */
   const nMags = sides * nV;
@@ -234,8 +236,8 @@ function runSimulation(c) {
   Object.assign(res, {
     valid: true, layout, builds, buildIndexOf, stream, stationDist, maxStation,
     boxesPerSide, lastDischargeTakt, dischargeTakt, dropTaktOf, nMags,
-    startTime, advAfter, isAdv, advTime, robotBusy, pulls, buildPullTime, cR, robotSpacing,
-    idealBatchTime, allDoneTime, beltDoneTime, totalWait, nWaits, produceBatchTime,
+    startTime, advAfter, dwellArr, moveStartAt, robotBusy, pulls, buildPullTime, cR, robotSpacing,
+    idealBatchTime, allDoneTime, beltDoneTime, totalWait, pushWait, produceBatchTime,
     robotCycle, robotGates, taktTime,
     cellPitchM, beltSpeed, beltOk, sBox, cartonsPerHour,
     targetMet, suggestedTakt, suggestedMove, requiredBeltSpeed, firesTotal, mags, cap,
@@ -247,26 +249,22 @@ function runSimulation(c) {
 /* Belt pitches advanced at time t. Each takt: drop dwell (belt still) → index
    move of one pitch. Hold takts (back-pressure) keep advance fixed. */
 function beltState(t) {
-  const st = sim.startTime, n = st.length;
-  if (t <= 0) return { advance: 0 };
-  if (t >= st[n - 1]) return { advance: sim.advAfter[n - 1] };
+  const st = sim.startTime, av = sim.advAfter, dw = sim.dwellArr, n = st.length;
+  if (n === 0 || t <= 0) return { advance: 0 };
+  const lastEnd = st[n - 1] + dw[n - 1] + cfg.tMove;
+  if (t >= lastEnd) return { advance: av[n - 1] + 1 };
   let lo = 0, hi = n - 1;
   while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (st[mid] <= t) lo = mid; else hi = mid - 1; }
-  const a = sim.advAfter[lo];
-  if (!sim.isAdv[lo]) return { advance: a };
-  const localT = t - st[lo], dwell = cfg.tDrop, moveDur = cfg.tMove;
-  let frac;
-  if (localT <= dwell) frac = 0;
-  else if (localT <= dwell + moveDur) frac = (localT - dwell) / moveDur;
-  else frac = 1;
-  return { advance: a + frac };
+  const dwellEnd = st[lo] + dw[lo];                  // belt still during the dwell, then indexes
+  if (t < dwellEnd) return { advance: av[lo] };
+  return { advance: av[lo] + Math.min(1, (t - dwellEnd) / cfg.tMove) };
 }
 
-/* time at which the belt first reaches a (possibly fractional) advance value */
+/* time at which the belt reaches a (possibly fractional) advance value */
 function timeAtAdvance(A) {
-  const k = Math.floor(A), at = sim.advTime[k];
-  if (at === undefined) return sim.beltDoneTime;
-  return at + cfg.tDrop + (A - k) * cfg.tMove;
+  const k = Math.floor(A), ms = sim.moveStartAt[k];
+  if (ms === undefined) return sim.beltDoneTime;
+  return ms + (A - k) * cfg.tMove;                   // ms = end of dwell at k = start of its index move
 }
 
 /* ============================================================
@@ -756,12 +754,15 @@ function renderWarnings() {
   else if (cfg.operators > 0 && sim.totalRefills > 0)
     items.push(`<div class="warn-item ok"><b>Operator load OK.</b> ${sim.totalRefills} refills over the batch ≈ ${(sim.opUtil * 100).toFixed(0)}% of ${cfg.operators}-operator time.</div>`);
 
+  if (sim.pushWait > 0.5)
+    items.push(`<div class="warn-item"><b>Push-off slower than the drop.</b> Each push-off holds the belt still for ${cfg.tPush.toFixed(1)}s vs a ${cfg.tDrop.toFixed(1)}s drop → +${sim.pushWait.toFixed(1)}s of belt standstill over the batch. Lower the push-off time (or it caps throughput).</div>`);
+
   if (sim.robotGates)
-    items.push(`<div class="warn-item"><b>Robots are the bottleneck.</b> Each robot places every ${cfg.cartons}th layer; placing takes ${cfg.tLayer}s but ${cfg.cartons} layers are produced in ${sim.produceBatchTime.toFixed(1)}s → the belt holds ${sim.totalWait.toFixed(1)}s total (back-pressure). Speed up placement, add robots, or slow the takt to match.</div>`);
+    items.push(`<div class="warn-item"><b>Robots are the bottleneck.</b> The belt delivers every layer by ${sim.beltDoneTime.toFixed(1)}s, but placing (${cfg.tLayer}s each, every ${cfg.cartons}th layer per robot) only finishes at ${sim.allDoneTime.toFixed(1)}s. Speed up placement or add robots.${sim.totalWait > 0.5 ? ` Belt also held ${sim.totalWait.toFixed(1)}s by full buffers.` : ''}</div>`);
   else if (sim.totalWait > 0.5)
-    items.push(`<div class="warn-item"><b>Some belt hold.</b> Robots cause ${sim.totalWait.toFixed(1)}s of belt waiting over the batch.</div>`);
+    items.push(`<div class="warn-item"><b>Some belt hold.</b> Full robot buffers stalled the belt ${sim.totalWait.toFixed(1)}s over the batch.</div>`);
   else
-    items.push(`<div class="warn-item ok"><b>Belt never waits for robots.</b> The waiting-buffer at each robot absorbs the ${cfg.tLayer}s placement; the belt streams continuously and the robots place in parallel.</div>`);
+    items.push(`<div class="warn-item ok"><b>Robots keep up.</b> The waiting-buffer at each robot absorbs the ${cfg.tLayer}s placement; the belt streams and robots place in parallel.</div>`);
 
   items.push(`<div class="warn-item ok"><b>Sequencing feasible one-way.</b> Staggered magazine drops place any mix without reversing the belt — priming latency ${(sim.maxStation * sim.taktTime).toFixed(1)} s.</div>`);
 
