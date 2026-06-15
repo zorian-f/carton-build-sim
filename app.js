@@ -807,17 +807,21 @@ function drawPassbyCanvas(t) {
   }
 }
 
-/* SYNC: magazine belts → a staging row of `cartons` layers → simultaneous
-   push-down → robots place in parallel. */
+/* SYNC: same one-belt-past-robots-in-series layout as pass-by, with the whole
+   chain of layers flowing along the belt. The robots are packed `cols` cells
+   apart so a full set of `cartons` contiguous layers lines up under all robots
+   at the same instant; the belt then freezes and ALL robots push their layer
+   off together (synchronized) and place in parallel. */
 function drawSyncCanvas(t) {
   if (!cv) return;
   const ctx = cv.ctx, dpr = cv.dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#0c1117'; ctx.fillRect(0, 0, cv.cssW, cv.cssH);
 
-  const sides = cfg.sides, cols = cfg.cols, nV = cfg.variants.length, cartons = cfg.cartons, layers = cfg.layers;
+  const sides = cfg.sides, cols = cfg.cols, nV = cfg.variants.length, cartons = cfg.cartons;
   const advance = beltState(t).advance, curTakt = Math.floor(advance + 1e-9);
 
+  // ---- world layout (one belt past the robots; robots packed `cols` apart) ----
   const CELL = 56;
   const beltY = s => 150 + s * 150;
   const lastBeltY = beltY(sides - 1);
@@ -826,22 +830,25 @@ function drawSyncCanvas(t) {
   const DISCHARGE_X = magLeft + cellMaxW * CELL;
   const worldX = c => DISCHARGE_X - c * CELL;
   const boxW = CELL * 0.86;
-  const beltLeftX = worldX(cellMaxW) - CELL * 0.4;
-  const beltRightX = DISCHARGE_X + CELL * 1.2;
-
-  const bc = 34, bgap = 3;
+  // robot r owns carton r; at the synchronized freeze its layer's lead box sits
+  // at belt cell (r − cartons)·cols, so the contiguous chain lands under every
+  // robot at once. Robot 1 (first in each set) ends up furthest downstream.
+  const cRsync = r => (r - cartons) * cols;
+  const bc = 36, bgap = 3;
   const blockW = cols * bc + (cols - 1) * bgap, blockH = sides * bc + (sides - 1) * bgap;
-  const robotColW = blockW + 76, robotsX0 = 60;
-  const robotCx = r => robotsX0 + robotColW * (r + 0.5);
-  const stagingY = lastBeltY + 96;
-  const ringR = 36, ringCy = stagingY + blockH + 78;
-  const worldW = Math.max(beltRightX + 40, robotsX0 + robotColW * cartons + 40);
-  const worldH = ringCy + ringR + 32;
+  const stnY = lastBeltY + 110;                       // station block (below belt)
+  const ringR = 36, ringCy = stnY + blockH + 78;
+  const pullXOf = r => worldX(cRsync(r));
+  const beltLeftX = worldX(cellMaxW) - CELL * 0.4;
+  const beltRightX = pullXOf(0) + blockW / 2 + 60;    // robot 0 is furthest downstream
+  const worldW = beltRightX + 30;
+  const worldH = ringCy + ringR + 30;
   const tPush = Math.max(0.02, cfg.tPush);
 
   if (!view.init) fitView(worldW, worldH);
   ctx.setTransform(dpr * view.scale, 0, 0, dpr * view.scale, dpr * view.panX, dpr * view.panY);
 
+  // magazine belts + the flowing chain (shared layout with pass-by)
   drawMagazineBelts(ctx, t, { sides, cols, nV, CELL, beltY, worldX, boxW, DISCHARGE_X, advance, curTakt, beltLeftX, beltRightX });
 
   const colorOf = v => cfg.variants[v].color;
@@ -855,52 +862,63 @@ function drawSyncCanvas(t) {
     }
     ctx.globalAlpha = 1;
   };
+  const blockOutline = (cx, hot) => {
+    if (hot) cBox(ctx, cx - blockW / 2 - 4, stnY - 4, blockW + 8, blockH + 8, '#13202e', '#4ea1ff', 1.5, 4);
+    else { ctx.setLineDash([4, 4]); cBox(ctx, cx - blockW / 2 - 4, stnY - 4, blockW + 8, blockH + 8, null, '#26313f', 1.2, 4); ctx.setLineDash([]); }
+  };
 
-  // staging set + push-down flash
-  const pushTimes = sim.pulls[0].map(p => p.tp);
-  let setsPushed = 0; for (const pt of pushTimes) if (t >= pt - 1e-9) setsPushed++;
-  const stagingSet = setsPushed;                       // set currently filling staging
+  // is a synchronized push-down happening right now?
+  const pushTimes = (sim.pulls[0] || []).map(p => p.tp);
   let flash = false;
-  for (const pt of pushTimes) if (t >= pt && t < pt + Math.min(0.5, tPush + 0.15)) flash = true;
+  for (const pt of pushTimes) if (t >= pt && t < pt + Math.min(0.6, tPush + 0.2)) { flash = true; break; }
 
-  cTxt(ctx, `SYNCHRONIZED PUSH-DOWN — stage ${cartons} layers, then push all off together${flash ? '  ▼ PUSH' : ''}`, robotsX0, stagingY - 28, '#8b98a8', 14, 'left');
+  cTxt(ctx, `SYNCHRONIZED PUSH-DOWN — the chain stages all ${cartons} layers, then all robots push off together${flash ? '   ▼ PUSH' : ''}`,
+    beltLeftX + 4, stnY - 34, '#8b98a8', 14, 'left');
 
   for (let r = 0; r < cartons; r++) {
-    const cx = robotCx(r);
+    const pullX = pullXOf(r);
 
-    // staging slot for the set currently being staged
-    let staged = -1;
-    if (stagingSet < layers) {
-      const k = stagingSet * cartons + r;
-      if (k < sim.builds.length) {
-        const dischargeDone = timeAtAdvance(sim.dischargeTakt(k * cols + cols - 1));
-        const myPush = sim.pulls[r][stagingSet] ? sim.pulls[r][stagingSet].tp : Infinity;
-        if (t >= dischargeDone - 1e-9 && t < myPush) staged = sim.builds[k].layer;
-      }
+    // this robot's current layer: dropping (hand-off) and/or placing
+    let placing = null, handing = null;
+    for (const pl of sim.pulls[r]) {
+      if (t < pl.tp || t >= pl.placeEnd) continue;
+      if (t < pl.tp + tPush) handing = { pl, f: (t - pl.tp) / tPush };
+      if (t >= pl.placeStart && t < pl.placeEnd) placing = pl;
     }
-    cBox(ctx, cx - blockW / 2 - 4, stagingY - 4, blockW + 8, blockH + 8,
-      staged >= 0 ? '#13202e' : '#0e151d', staged >= 0 ? (flash ? '#4ea1ff' : '#3a4757') : '#1b2530', staged >= 0 ? 1.5 : 1.2, 4);
-    if (staged >= 0) drawBlock(cx, stagingY, staged, false);
 
-    // robot ring + the layer it is placing
-    let placing = null;
-    for (const iv of sim.robotBusy[r]) if (t >= iv.start - 1e-9 && t < iv.end) { placing = iv; break; }
-    if (flash && placing && (t - placing.start) < 0.5)
-      cTxt(ctx, '▼', cx, (stagingY + blockH + ringCy - ringR) / 2, '#4ea1ff', 24, 'center', '700');
-    ctx.beginPath(); ctx.arc(cx, ringCy, ringR, 0, Math.PI * 2);
+    // pull-off marker from belt down to the station while pushing
+    if (handing) {
+      ctx.setLineDash([5, 5]); ctx.strokeStyle = '#4ea1ff'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(pullX, beltY(0) - boxW / 2); ctx.lineTo(pullX, stnY); ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    // station block (directly under the robot's belt position)
+    cTxt(ctx, 'station', pullX, stnY - 16, '#54627a', 13, 'center');
+    blockOutline(pullX, !!(placing || handing));
+    if (placing && !handing) drawBlock(pullX, stnY, placing.layer, false);
+
+    // hand-off: the layer block drops belt → station
+    if (handing) {
+      const yy = beltY(0) + handing.f * (stnY - beltY(0));
+      drawBlock(pullX, yy, handing.pl.layer, false);
+      cTxt(ctx, '▼', pullX, beltY(sides - 1) + 30, '#4ea1ff', 20, 'center', '700');
+    }
+
+    // robot ring
+    ctx.beginPath(); ctx.arc(pullX, ringCy, ringR, 0, Math.PI * 2);
     ctx.fillStyle = placing ? 'rgba(255,92,92,.14)' : 'rgba(63,208,122,.14)'; ctx.fill();
     ctx.lineWidth = 7; ctx.strokeStyle = '#11181f'; ctx.stroke();
     if (placing) {
-      const prog = Math.max(0, Math.min(1, (t - placing.start) / (placing.end - placing.start)));
-      ctx.beginPath(); ctx.arc(cx, ringCy, ringR, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+      const prog = Math.max(0, Math.min(1, (t - placing.placeStart) / (placing.placeEnd - placing.placeStart)));
+      ctx.beginPath(); ctx.arc(pullX, ringCy, ringR, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
       ctx.lineWidth = 7; ctx.strokeStyle = '#ff5c5c'; ctx.lineCap = 'round'; ctx.stroke(); ctx.lineCap = 'butt';
-      cTxt(ctx, (placing.end - t).toFixed(1) + 's', cx, ringCy - 4, '#ff8c8c', 16, 'center', '700');
-      cTxt(ctx, 'L' + (placing.layer + 1), cx, ringCy + 13, '#8b98a8', 11, 'center');
+      cTxt(ctx, (placing.placeEnd - t).toFixed(1) + 's', pullX, ringCy - 4, '#ff8c8c', 16, 'center', '700');
+      cTxt(ctx, 'L' + (placing.layer + 1), pullX, ringCy + 13, '#8b98a8', 11, 'center');
     } else {
-      ctx.beginPath(); ctx.arc(cx, ringCy, ringR, 0, Math.PI * 2); ctx.lineWidth = 7; ctx.strokeStyle = '#3fd07a'; ctx.stroke();
-      cTxt(ctx, 'ready', cx, ringCy, '#3fd07a', 14, 'center', '700');
+      ctx.beginPath(); ctx.arc(pullX, ringCy, ringR, 0, Math.PI * 2); ctx.lineWidth = 7; ctx.strokeStyle = '#3fd07a'; ctx.stroke();
+      cTxt(ctx, 'ready', pullX, ringCy, '#3fd07a', 14, 'center', '700');
     }
-    cTxt(ctx, `Robot ${r + 1} · Carton ${r + 1}`, cx, ringCy + ringR + 18, '#8b98a8', 13, 'center');
+    cTxt(ctx, `Robot ${r + 1} · Carton ${r + 1}`, pullX, ringCy + ringR + 18, '#8b98a8', 13, 'center');
   }
 }
 
