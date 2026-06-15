@@ -56,7 +56,7 @@
             <option value="sync">Synchronized push-down (all 6)</option>
             <option value="independent">Independent per robot</option>
           </select></label>
-        <div class="hint">6 robots in series place layers in parallel. Cycle = max(time to assemble a set of layers, robot place time). Synchronized push-down needs the conveyor to stage all layers at once; throughput is the same as independent handoff.</div>
+        <div class="hint"><b>Pass-by:</b> one belt past the robots; each layer is pushed off at its robot (30 separate belt freezes). <b>Synchronized:</b> stage all 6 layers, push them all off in one belt freeze (≈5 freezes total) — usually faster when push-off time &gt; drop time, at the cost of staging all layers at once. Switch to compare.</div>
       </div>
     </details>
 

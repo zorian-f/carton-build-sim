@@ -132,68 +132,98 @@ function runSimulation(c) {
   const dischargeTakt = i => i + maxStation;
   const dropTaktOf = (s, i) => i + maxStation - stationDist(stream[s][i]);
 
-  /* ---- 5. spatial belt sim: ONE belt past the robots in series ----
-     Robot r (carton r) sits at belt cell cR(r), right of the discharge. As a
-     layer rides the belt and its lead reaches cR(r) it is pushed off into the
-     robot's WAITING buffer (if free); it then advances to the STATION and is
-     placed (tLayer). If the buffer is still full the belt holds (back-pressure).
-     The belt advances one cell per takt (drop dwell + move). */
+  /* ---- 5. belt timeline (two modes) ----
+     PASS-BY: one belt past the robots in series; each layer is pushed off into
+       its robot's buffer when it reaches the robot, robots place independently.
+     SYNC: belt stages a full set of `cartons` layers, then ALL robots are
+       pushed-down together (one belt freeze) and place in parallel.
+     Both produce the same arrays so the canvas + metrics work. */
   const taktTime = c.tMove + c.tDrop;
-  const robotSpacing = 2 * cols + 2;                 // belt cells between robots
-  const cR = r => -(2 + r * robotSpacing);           // pick cell for robot r
-  const robotLayers = Array.from({ length: cartons }, () => []);
-  for (let k = 0; k < builds.length; k++) {
-    const r = builds[k].carton;
-    robotLayers[r].push({ build: k, layer: builds[k].layer, targetAdv: k * cols + maxStation - cR(r) });
+  const tPush = Math.max(0, c.tPush);
+  const robotSpacing = 2 * cols + 2;                 // belt cells between robots (pass-by)
+  const cR = r => -(2 + r * robotSpacing);           // pick cell for robot r (pass-by)
+  const setBoxes = cartons * cols;                   // boxes/side per set (sync)
+
+  let startTime = [], advAfter = [], dwellArr = [], moveStartAt = [];
+  let robotBusy = Array.from({ length: cartons }, () => []);   // {start,end,layer,tp}
+  let pulls = Array.from({ length: cartons }, () => []);        // {layer,tp,placeStart,placeEnd,build}
+  const buildPullTime = new Array(builds.length).fill(Infinity);
+  let totalWait = 0, pushWait = 0, beltDoneTime = 0;
+
+  if (c.handoff === 'sync') {
+    let advance = 0, time = 0, lastSetEnd = 0;
+    const lastAdv = maxStation + boxesPerSide;
+    while (advance < lastAdv) {
+      let dwellEnd = time + c.tDrop;
+      const dischargedAfter = advance - maxStation + 1;
+      if (dischargedAfter > 0 && dischargedAfter % setBoxes === 0) {   // a full set is staged
+        const g = dischargedAfter / setBoxes - 1;
+        const pushStart = Math.max(time, lastSetEnd);     // staged; wait for robots to be free
+        const pushEnd = pushStart + tPush;                // one synchronized push-off (belt frozen)
+        totalWait += Math.max(0, pushStart - time);
+        pushWait += Math.max(0, tPush - c.tDrop);
+        dwellEnd = Math.max(dwellEnd, pushEnd);
+        const placeStart = pushEnd, placeEnd = placeStart + c.tLayer;
+        for (let cn = 0; cn < cartons; cn++) {
+          const k = g * cartons + cn;
+          if (k >= builds.length) break;
+          pulls[cn].push({ layer: builds[k].layer, tp: pushStart, placeStart, placeEnd, build: k });
+          robotBusy[cn].push({ start: placeStart, end: placeEnd, layer: builds[k].layer, tp: pushStart });
+          buildPullTime[k] = pushStart;
+        }
+        lastSetEnd = placeEnd;
+      }
+      startTime.push(time); advAfter.push(advance); dwellArr.push(dwellEnd - time);
+      moveStartAt[advance] = dwellEnd;
+      time = dwellEnd + c.tMove;
+      advance += 1;
+    }
+    beltDoneTime = time;
+  } else {
+    const robotLayers = Array.from({ length: cartons }, () => []);
+    for (let k = 0; k < builds.length; k++) {
+      const r = builds[k].carton;
+      robotLayers[r].push({ build: k, layer: builds[k].layer, targetAdv: k * cols + maxStation - cR(r) });
+    }
+    const bufferFree = new Array(cartons).fill(0);
+    const lastPlaceEnd = new Array(cartons).fill(0);
+    const nextIdx = new Array(cartons).fill(0);
+    let advance = 0, time = 0, pending = builds.length, guard = 0;
+    const maxAdvance = builds.length * cols + maxStation + robotSpacing * cartons + 12;
+    while (pending > 0 && guard < 500000) {
+      guard++;
+      let dwellEnd = time + c.tDrop;                      // belt still: drop + any push-off
+      for (let r = 0; r < cartons; r++) {
+        const nl = robotLayers[r][nextIdx[r]];
+        if (!nl || nl.targetAdv !== advance) continue;
+        const pushStart = Math.max(time, bufferFree[r]);  // wait for the waiting buffer to free
+        const pushEnd = pushStart + tPush;
+        if (pushStart > time) totalWait += pushStart - time;
+        if (pushEnd - time > c.tDrop) pushWait += (pushEnd - time) - c.tDrop;
+        dwellEnd = Math.max(dwellEnd, pushEnd);
+        const placeStart = Math.max(pushEnd, lastPlaceEnd[r]);
+        const placeEnd = placeStart + c.tLayer;
+        pulls[r].push({ layer: nl.layer, tp: pushStart, placeStart, placeEnd, build: nl.build });
+        robotBusy[r].push({ start: placeStart, end: placeEnd, layer: nl.layer, tp: pushStart });
+        buildPullTime[nl.build] = pushStart;
+        bufferFree[r] = placeStart;
+        lastPlaceEnd[r] = placeEnd;
+        nextIdx[r]++; pending--;
+      }
+      startTime.push(time); advAfter.push(advance); dwellArr.push(dwellEnd - time);
+      moveStartAt[advance] = dwellEnd;
+      time = dwellEnd + c.tMove;
+      advance += 1;
+      if (advance > maxAdvance) break;
+    }
+    beltDoneTime = time;
   }
 
-  const tPush = Math.max(0, c.tPush);
-  const startTime = [], advAfter = [], dwellArr = [], moveStartAt = [];
-  const robotBusy = Array.from({ length: cartons }, () => []);    // {start,end,layer,tp}
-  const pulls = Array.from({ length: cartons }, () => []);         // {layer,tp,placeStart,placeEnd,build}
-  const buildPullTime = new Array(builds.length).fill(Infinity);
-  const bufferFree = new Array(cartons).fill(0);
-  const lastPlaceEnd = new Array(cartons).fill(0);
-  const nextIdx = new Array(cartons).fill(0);
-  let advance = 0, time = 0, pending = builds.length, totalWait = 0, pushWait = 0;
-  const maxAdvance = builds.length * cols + maxStation + robotSpacing * cartons + 12;
-  let guard = 0;
-  while (pending > 0 && guard < 500000) {
-    guard++;
-    // belt stands still for this takt's dwell: SKU drop (tDrop) AND any push-off
-    // at this cell — the belt cannot index until the longest of them finishes.
-    let dwellEnd = time + c.tDrop;
-    for (let r = 0; r < cartons; r++) {
-      const nl = robotLayers[r][nextIdx[r]];
-      if (!nl || nl.targetAdv !== advance) continue;
-      const pushStart = Math.max(time, bufferFree[r]);   // wait for the waiting buffer to free
-      const pushEnd = pushStart + tPush;                  // push-off needs the belt still
-      if (pushStart > time) totalWait += pushStart - time; // belt held (buffer back-pressure)
-      if (pushEnd - time > c.tDrop) pushWait += (pushEnd - time) - c.tDrop; // extra still time vs a plain drop
-      dwellEnd = Math.max(dwellEnd, pushEnd);
-      const placeStart = Math.max(pushEnd, lastPlaceEnd[r]);
-      const placeEnd = placeStart + c.tLayer;
-      pulls[r].push({ layer: nl.layer, tp: pushStart, placeStart, placeEnd, build: nl.build });
-      robotBusy[r].push({ start: placeStart, end: placeEnd, layer: nl.layer, tp: pushStart });
-      buildPullTime[nl.build] = pushStart;
-      bufferFree[r] = placeStart;                         // buffer frees when layer → station
-      lastPlaceEnd[r] = placeEnd;
-      nextIdx[r]++; pending--;
-    }
-    startTime.push(time); advAfter.push(advance); dwellArr.push(dwellEnd - time);
-    moveStartAt[advance] = dwellEnd;                      // belt starts indexing from `advance`
-    time = dwellEnd + c.tMove;                            // dwell, then index one pitch
-    advance += 1;
-    if (advance > maxAdvance) break;
-  }
-  const beltDoneTime = time;                              // belt delivered every layer
   let allDoneTime = beltDoneTime;
   for (let r = 0; r < cartons; r++) { const last = robotBusy[r][robotBusy[r].length - 1]; if (last) allDoneTime = Math.max(allDoneTime, last.end); }
   const idealBatchTime = allDoneTime;                     // all cartons placed
   // bottleneck: who is the slower stage (layers per second)?
-  const beltLayerRate = beltDoneTime > 0 ? builds.length / beltDoneTime : 0;   // belt delivery
-  const robotLayerRate = c.tLayer > 0 ? cartons / c.tLayer : Infinity;          // parallel placing
-  const robotGates = robotLayerRate < beltLayerRate - 1e-9;
+  const robotGates = totalWait > 0.5;                  // the belt actually waited on robots
   const produceBatchTime = cartons * cols * (c.tMove + Math.max(c.tDrop, tPush));
   const robotCycle = Math.max(produceBatchTime, c.tLayer);
 
@@ -341,7 +371,7 @@ function initControls() {
   $('order').value = cfg.order;
   $('order').addEventListener('change', e => { cfg.order = e.target.value; recompute(); });
   $('handoff').value = cfg.handoff;
-  $('handoff').addEventListener('change', e => { cfg.handoff = e.target.value; recompute(); });
+  $('handoff').addEventListener('change', e => { cfg.handoff = e.target.value; view.init = false; recompute(); });
 
   $('apply-takt').addEventListener('click', () => {
     const sg = sim && sim.valid && sim.suggest;
@@ -565,8 +595,63 @@ function cTxt(ctx, s, x, y, color, size, align, weight) {
   ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
 }
 
-/* the whole machine, drawn at full size; pan/zoom navigates it */
+/* dispatch to the renderer for the active handoff mode */
 function drawStageCanvas(t) {
+  if (!cv) return;
+  if (cfg.handoff === 'sync') drawSyncCanvas(t);
+  else drawPassbyCanvas(t);
+}
+
+/* draw the two magazine belts (left) — magazines, drops, SKUs flowing to the
+   discharge. Shared by both modes. Returns nothing; draws in world coords. */
+function drawMagazineBelts(ctx, t, P) {
+  const { sides, cols, nV, CELL, beltY, worldX, boxW, DISCHARGE_X, advance, curTakt, beltLeftX, beltRightX } = P;
+  const colorOf = v => cfg.variants[v].color;
+  for (let s = 0; s < sides; s++) {
+    const y = beltY(s);
+    cBox(ctx, beltLeftX, y - boxW / 2 - 8, beltRightX - beltLeftX, boxW + 16, '#11181f', '#222d3a', 1, 6);
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = '#3a4757'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(DISCHARGE_X, y - boxW / 2 - 12); ctx.lineTo(DISCHARGE_X, y + boxW / 2 + 12); ctx.stroke();
+    ctx.setLineDash([]);
+    cTxt(ctx, `SIDE ${s === 0 ? 'L' : (s === 1 ? 'R' : s + 1)} — one-way belt →`, beltLeftX + 4, y - boxW / 2 - 20, '#8b98a8', 13, 'left');
+    if (s === 0) cTxt(ctx, 'discharge →', DISCHARGE_X + 6, y - boxW / 2 - 20, '#54627a', 12, 'left');
+
+    const active = new Set();
+    for (let i = 0; i < sim.boxesPerSide; i++) if (sim.dropTaktOf(s, i) === curTakt) active.add(sim.stream[s][i]);
+    const magH = CELL * 1.0;
+    const magY = (s === sides - 1 && sides > 1) ? y + boxW / 2 + 14 : y - boxW / 2 - 14 - magH;
+    const chuteDown = (s === sides - 1 && sides > 1);
+    for (let v = 0; v < nV; v++) {
+      const x = worldX(sim.stationDist(v)) - boxW / 2;
+      let drops = 0;
+      for (let i = 0; i < sim.boxesPerSide; i++) if (sim.stream[s][i] === v && sim.dropTaktOf(s, i) <= curTakt) drops++;
+      const lvl = sim.cap - (drops % sim.cap || (drops > 0 ? sim.cap : 0));
+      const frac = Math.max(0, Math.min(1, lvl / sim.cap)), on = active.has(v);
+      cBox(ctx, x, magY, boxW, magH, '#11181f', on ? '#4ea1ff' : '#2f3b4a', on ? 3 : 1.4, 5);
+      cBox(ctx, x + 3, magY + magH - frac * (magH - 6) - 3, boxW - 6, frac * (magH - 6), colorOf(v), null, 0, 3);
+      cTxt(ctx, cfg.variants[v].name, x + boxW / 2, magY + magH / 2, '#fff', 18, 'center', '700');
+      if (on) {
+        const cxv = worldX(sim.stationDist(v));
+        ctx.setLineDash([4, 4]); ctx.strokeStyle = '#4ea1ff'; ctx.beginPath();
+        ctx.moveTo(cxv, chuteDown ? magY : magY + magH); ctx.lineTo(cxv, chuteDown ? y + boxW / 2 + 8 : y - boxW / 2 - 8); ctx.stroke(); ctx.setLineDash([]);
+      }
+    }
+    // SKUs flowing on the belt (dropped, not yet pulled)
+    for (let i = 0; i < sim.boxesPerSide; i++) {
+      const build = Math.floor(i / cols);
+      if (t >= sim.buildPullTime[build]) continue;
+      if (curTakt < sim.dropTaktOf(s, i)) continue;
+      const x = worldX(sim.dischargeTakt(i) - advance);
+      if (x < beltLeftX - CELL || x > beltRightX + CELL) continue;
+      const v = sim.stream[s][i];
+      cBox(ctx, x - boxW / 2, y - boxW / 2, boxW, boxW, colorOf(v), '#0c1117', 1.5, 5);
+      cTxt(ctx, cfg.variants[v].name, x, y, '#04121f', 18, 'center', '700');
+    }
+  }
+}
+
+/* PASS-BY: the whole machine, drawn at full size; pan/zoom navigates it */
+function drawPassbyCanvas(t) {
   if (!cv) return;
   const ctx = cv.ctx, dpr = cv.dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -719,6 +804,103 @@ function drawStageCanvas(t) {
       cTxt(ctx, 'ready', robotCx, ringCy, '#3fd07a', 15, 'center', '700');
     }
     cTxt(ctx, `Robot ${r + 1} · Carton ${r + 1}`, robotCx, ringCy + ringR + 18, '#8b98a8', 14, 'center');
+  }
+}
+
+/* SYNC: magazine belts → a staging row of `cartons` layers → simultaneous
+   push-down → robots place in parallel. */
+function drawSyncCanvas(t) {
+  if (!cv) return;
+  const ctx = cv.ctx, dpr = cv.dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#0c1117'; ctx.fillRect(0, 0, cv.cssW, cv.cssH);
+
+  const sides = cfg.sides, cols = cfg.cols, nV = cfg.variants.length, cartons = cfg.cartons, layers = cfg.layers;
+  const advance = beltState(t).advance, curTakt = Math.floor(advance + 1e-9);
+
+  const CELL = 56;
+  const beltY = s => 150 + s * 150;
+  const lastBeltY = beltY(sides - 1);
+  const magLeft = 80;
+  const cellMaxW = sim.maxStation + 0.7;
+  const DISCHARGE_X = magLeft + cellMaxW * CELL;
+  const worldX = c => DISCHARGE_X - c * CELL;
+  const boxW = CELL * 0.86;
+  const beltLeftX = worldX(cellMaxW) - CELL * 0.4;
+  const beltRightX = DISCHARGE_X + CELL * 1.2;
+
+  const bc = 34, bgap = 3;
+  const blockW = cols * bc + (cols - 1) * bgap, blockH = sides * bc + (sides - 1) * bgap;
+  const robotColW = blockW + 76, robotsX0 = 60;
+  const robotCx = r => robotsX0 + robotColW * (r + 0.5);
+  const stagingY = lastBeltY + 96;
+  const ringR = 36, ringCy = stagingY + blockH + 78;
+  const worldW = Math.max(beltRightX + 40, robotsX0 + robotColW * cartons + 40);
+  const worldH = ringCy + ringR + 32;
+  const tPush = Math.max(0.02, cfg.tPush);
+
+  if (!view.init) fitView(worldW, worldH);
+  ctx.setTransform(dpr * view.scale, 0, 0, dpr * view.scale, dpr * view.panX, dpr * view.panY);
+
+  drawMagazineBelts(ctx, t, { sides, cols, nV, CELL, beltY, worldX, boxW, DISCHARGE_X, advance, curTakt, beltLeftX, beltRightX });
+
+  const colorOf = v => cfg.variants[v].color;
+  const drawBlock = (cx, topY, L, dim) => {
+    const bx = cx - blockW / 2;
+    ctx.globalAlpha = dim ? 0.4 : 1;
+    for (let sd = 0; sd < sides; sd++) for (let cl = 0; cl < cols; cl++) {
+      const vi = sim.layout[L][sd][cl];
+      cBox(ctx, bx + cl * (bc + bgap), topY + sd * (bc + bgap), bc, bc, colorOf(vi), '#0c1117', 1, 3);
+      if (!dim) cTxt(ctx, cfg.variants[vi].name, bx + cl * (bc + bgap) + bc / 2, topY + sd * (bc + bgap) + bc / 2, '#04121f', bc * 0.5, 'center', '700');
+    }
+    ctx.globalAlpha = 1;
+  };
+
+  // staging set + push-down flash
+  const pushTimes = sim.pulls[0].map(p => p.tp);
+  let setsPushed = 0; for (const pt of pushTimes) if (t >= pt - 1e-9) setsPushed++;
+  const stagingSet = setsPushed;                       // set currently filling staging
+  let flash = false;
+  for (const pt of pushTimes) if (t >= pt && t < pt + Math.min(0.5, tPush + 0.15)) flash = true;
+
+  cTxt(ctx, `SYNCHRONIZED PUSH-DOWN — stage ${cartons} layers, then push all off together${flash ? '  ▼ PUSH' : ''}`, robotsX0, stagingY - 28, '#8b98a8', 14, 'left');
+
+  for (let r = 0; r < cartons; r++) {
+    const cx = robotCx(r);
+
+    // staging slot for the set currently being staged
+    let staged = -1;
+    if (stagingSet < layers) {
+      const k = stagingSet * cartons + r;
+      if (k < sim.builds.length) {
+        const dischargeDone = timeAtAdvance(sim.dischargeTakt(k * cols + cols - 1));
+        const myPush = sim.pulls[r][stagingSet] ? sim.pulls[r][stagingSet].tp : Infinity;
+        if (t >= dischargeDone - 1e-9 && t < myPush) staged = sim.builds[k].layer;
+      }
+    }
+    cBox(ctx, cx - blockW / 2 - 4, stagingY - 4, blockW + 8, blockH + 8,
+      staged >= 0 ? '#13202e' : '#0e151d', staged >= 0 ? (flash ? '#4ea1ff' : '#3a4757') : '#1b2530', staged >= 0 ? 1.5 : 1.2, 4);
+    if (staged >= 0) drawBlock(cx, stagingY, staged, false);
+
+    // robot ring + the layer it is placing
+    let placing = null;
+    for (const iv of sim.robotBusy[r]) if (t >= iv.start - 1e-9 && t < iv.end) { placing = iv; break; }
+    if (flash && placing && (t - placing.start) < 0.5)
+      cTxt(ctx, '▼', cx, (stagingY + blockH + ringCy - ringR) / 2, '#4ea1ff', 24, 'center', '700');
+    ctx.beginPath(); ctx.arc(cx, ringCy, ringR, 0, Math.PI * 2);
+    ctx.fillStyle = placing ? 'rgba(255,92,92,.14)' : 'rgba(63,208,122,.14)'; ctx.fill();
+    ctx.lineWidth = 7; ctx.strokeStyle = '#11181f'; ctx.stroke();
+    if (placing) {
+      const prog = Math.max(0, Math.min(1, (t - placing.start) / (placing.end - placing.start)));
+      ctx.beginPath(); ctx.arc(cx, ringCy, ringR, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+      ctx.lineWidth = 7; ctx.strokeStyle = '#ff5c5c'; ctx.lineCap = 'round'; ctx.stroke(); ctx.lineCap = 'butt';
+      cTxt(ctx, (placing.end - t).toFixed(1) + 's', cx, ringCy - 4, '#ff8c8c', 16, 'center', '700');
+      cTxt(ctx, 'L' + (placing.layer + 1), cx, ringCy + 13, '#8b98a8', 11, 'center');
+    } else {
+      ctx.beginPath(); ctx.arc(cx, ringCy, ringR, 0, Math.PI * 2); ctx.lineWidth = 7; ctx.strokeStyle = '#3fd07a'; ctx.stroke();
+      cTxt(ctx, 'ready', cx, ringCy, '#3fd07a', 14, 'center', '700');
+    }
+    cTxt(ctx, `Robot ${r + 1} · Carton ${r + 1}`, cx, ringCy + ringR + 18, '#8b98a8', 13, 'center');
   }
 }
 
