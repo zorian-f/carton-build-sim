@@ -25,7 +25,8 @@ function defaultCfg() {
     layers: 5,
     sides: 2,
     cols: 3,
-    cartons: 6,
+    cartons: 6,           // parallel robots (one carton each per round)
+    cartonsPerRobot: 1,   // cartons each robot fills in sequence (after one is full → next)
     tMove: 0.3,        // s for the belt to index one pitch (belt moving)
     tDrop: 0.2,        // s for a SKU to fall from the magazine (belt still)
     tPush: 1.0,        // s to push a layer off the belt at a robot (overlaps drops)
@@ -75,14 +76,16 @@ function spreadSequence(counts) {
 function runSimulation(c) {
   const nV = c.variants.length;
   const sides = c.sides, cols = c.cols, layers = c.layers, cartons = c.cartons;
+  const cartonsPerRobot = Math.max(1, Math.round(c.cartonsPerRobot || 1));  // cartons each robot fills in sequence
+  const totalCartons = cartons * cartonsPerRobot;
   const boxesPerLayer = sides * cols;
   const perCarton = layers * boxesPerLayer;
   const counts = c.variants.map(v => Math.max(0, Math.round(v.count)));
   const recipeSum = counts.reduce((a, b) => a + b, 0);
-  const totalBoxes = perCarton * cartons;
+  const totalBoxes = perCarton * totalCartons;
 
   const res = { valid: false, message: '', recipeSum, perCarton, boxesPerLayer,
-                totalBoxes, nV, sides, cols, layers, cartons };
+                totalBoxes, nV, sides, cols, layers, cartons, cartonsPerRobot, totalCartons };
   if (recipeSum !== perCarton) {
     res.message = `Recipe sums to ${recipeSum} but a carton holds ${perCarton}. Adjust counts or geometry.`;
     return res;
@@ -105,15 +108,25 @@ function runSimulation(c) {
   const stationDist = v => v + 1;            // pitches from discharge
   const maxStation = nV;
 
-  /* ---- 3. build order (which layer/carton each layer-build serves) ---- */
+  /* ---- 3. build order — each robot fills `cartonsPerRobot` cartons in sequence
+     (round = which carton in a robot's sequence). A "set" = one layer for each
+     robot, so layer-major within a round keeps the synchronized push intact. ---- */
   const builds = [];
   const buildIndexOf = {};
-  if (c.order === 'layer') {
-    for (let L = 0; L < layers; L++)
-      for (let cn = 0; cn < cartons; cn++) { buildIndexOf[L + '_' + cn] = builds.length; builds.push({ layer: L, carton: cn }); }
-  } else {
-    for (let cn = 0; cn < cartons; cn++)
-      for (let L = 0; L < layers; L++) { buildIndexOf[L + '_' + cn] = builds.length; builds.push({ layer: L, carton: cn }); }
+  for (let round = 0; round < cartonsPerRobot; round++) {
+    if (c.order === 'layer') {
+      for (let L = 0; L < layers; L++)
+        for (let cn = 0; cn < cartons; cn++) {
+          buildIndexOf[round + '_' + L + '_' + cn] = builds.length;
+          builds.push({ layer: L, robot: cn, carton: round * cartons + cn, round });
+        }
+    } else {
+      for (let cn = 0; cn < cartons; cn++)
+        for (let L = 0; L < layers; L++) {
+          buildIndexOf[round + '_' + L + '_' + cn] = builds.length;
+          builds.push({ layer: L, robot: cn, carton: round * cartons + cn, round });
+        }
+    }
   }
 
   /* ---- 4. per-side discharge stream (front variant leads each row) ---- */
@@ -171,8 +184,8 @@ function runSimulation(c) {
         for (let cn = 0; cn < cartons; cn++) {
           const k = g * cartons + cn;
           if (k >= builds.length) break;
-          pulls[cn].push({ layer: builds[k].layer, tp: pushStart, waitStart: pushEnd, placeStart, placeEnd, build: k });
-          robotBusy[cn].push({ start: placeStart, end: placeEnd, layer: builds[k].layer, tp: pushStart });
+          pulls[cn].push({ layer: builds[k].layer, carton: builds[k].carton, tp: pushStart, waitStart: pushEnd, placeStart, placeEnd, build: k });
+          robotBusy[cn].push({ start: placeStart, end: placeEnd, layer: builds[k].layer, carton: builds[k].carton, tp: pushStart });
           buildPullTime[k] = pushStart;
         }
         waitFree = placeStart;                            // waiting clears when the set advances to the station
@@ -187,8 +200,8 @@ function runSimulation(c) {
   } else {
     const robotLayers = Array.from({ length: cartons }, () => []);
     for (let k = 0; k < builds.length; k++) {
-      const r = builds[k].carton;
-      robotLayers[r].push({ build: k, layer: builds[k].layer, targetAdv: k * cols + maxStation - cR(r) });
+      const r = builds[k].robot;
+      robotLayers[r].push({ build: k, layer: builds[k].layer, carton: builds[k].carton, targetAdv: k * cols + maxStation - cR(r) });
     }
     const bufferFree = new Array(cartons).fill(0);
     const lastPlaceEnd = new Array(cartons).fill(0);
@@ -208,8 +221,8 @@ function runSimulation(c) {
         dwellEnd = Math.max(dwellEnd, pushEnd);
         const placeStart = Math.max(pushEnd, lastPlaceEnd[r]);
         const placeEnd = placeStart + c.tLayer;
-        pulls[r].push({ layer: nl.layer, tp: pushStart, placeStart, placeEnd, build: nl.build });
-        robotBusy[r].push({ start: placeStart, end: placeEnd, layer: nl.layer, tp: pushStart });
+        pulls[r].push({ layer: nl.layer, carton: nl.carton, tp: pushStart, waitStart: pushStart + tPush, placeStart, placeEnd, build: nl.build });
+        robotBusy[r].push({ start: placeStart, end: placeEnd, layer: nl.layer, carton: nl.carton, tp: pushStart });
         buildPullTime[nl.build] = pushStart;
         bufferFree[r] = placeStart;
         lastPlaceEnd[r] = placeEnd;
@@ -232,6 +245,18 @@ function runSimulation(c) {
   const produceBatchTime = cartons * cols * (c.tMove + Math.max(dropDwell, tPush));
   const robotCycle = Math.max(produceBatchTime, c.tLayer);
 
+  /* ---- steady-state rate (one-time startup amortised away) ----
+     a "set" = one layer placed by every robot at once = cartons × boxesPerLayer
+     SKUs. The steady set period is the constant inter-set spacing the robots
+     settle into; measure it from the last two sets (falls back to the analytic
+     max(place, belt-feed) for tiny batches). */
+  const skusPerSet = cartons * boxesPerLayer;
+  const r0 = robotBusy[0];
+  let steadyPeriod = Math.max(c.tLayer, setBoxes * taktTime + tPush);
+  if (r0.length >= 2) steadyPeriod = r0[r0.length - 1].start - r0[r0.length - 2].start;
+  const steadySBox = skusPerSet > 0 ? steadyPeriod / skusPerSet : 0;
+  const steadyCartonsPerHour = steadySBox > 0 ? 3600 / (steadySBox * perCarton) : 0;
+
   /* ---- 6. magazine fire totals ---- */
   const nMags = sides * nV;
   const firesTotal = new Array(nMags).fill(0);
@@ -243,7 +268,7 @@ function runSimulation(c) {
   const beltSpeed = c.tMove > 0 ? cellPitchM / c.tMove : Infinity;   // speed while indexing
   const beltOk = beltSpeed <= c.maxBeltSpeed + 1e-9;
   const sBox = idealBatchTime / totalBoxes;
-  const cartonsPerHour = cartons / (idealBatchTime / 3600);
+  const cartonsPerHour = totalCartons / (idealBatchTime / 3600);
   const targetMet = sBox <= c.targetT + 1e-9;
 
   /* ---- 8. refill analysis (analytic) ---- */
@@ -272,6 +297,7 @@ function runSimulation(c) {
     startTime, advAfter, dwellArr, moveStartAt, robotBusy, pulls, buildPullTime, cR, robotSpacing,
     idealBatchTime, allDoneTime, beltDoneTime, totalWait, pushWait, produceBatchTime,
     robotCycle, robotGates, taktTime, continuous: cont, dropDwell,
+    steadySBox, steadyCartonsPerHour, steadyPeriod, skusPerSet,
     cellPitchM, beltSpeed, beltOk, sBox, cartonsPerHour,
     targetMet, firesTotal, mags, cap,
     totalRefills, opUtil, recommendedOps,
@@ -355,7 +381,7 @@ function initControls() {
     buildVariantRows(); recompute();
   });
 
-  ['layers', 'sides', 'cols', 'cartons', 'targetT', 'pitchMm', 'gapMm', 'maxBeltSpeed',
+  ['layers', 'sides', 'cols', 'cartons', 'cartonsPerRobot', 'targetT', 'pitchMm', 'gapMm', 'maxBeltSpeed',
    'capacity', 'tRefill', 'operators', 'refillThreshold'].forEach(id => bindNumber(id, id));
 
   bindRange('tMove');
@@ -433,6 +459,9 @@ function recompute() {
 
   const bpl = cfg.sides * cfg.cols, pc = cfg.layers * bpl;
   $('geo-derived').textContent = `${bpl} SKUs/layer · ${pc} SKUs/carton · ${cfg.sides * cfg.variants.length} magazines (${cfg.variants.length}/side × ${cfg.sides} sides)`;
+  const cpr = Math.max(1, Math.round(cfg.cartonsPerRobot || 1)), totC = cfg.cartons * cpr;
+  const bd = $('batch-derived');
+  if (bd) bd.textContent = `${totC} cartons / batch (${cfg.cartons} robots × ${cpr}) · ${totC * pc} SKUs · ${cfg.layers * cpr} push sets`;
 
   const recipeSum = cfg.variants.reduce((a, v) => a + Math.max(0, Math.round(v.count)), 0);
   const okSum = recipeSum === pc;
@@ -490,12 +519,16 @@ function renderCards() {
   const tgt = sim.targetMet ? '<span class="badge ok">meets target</span>' : '<span class="badge bad">below target</span>';
   const blt = sim.beltOk ? '<span class="badge ok">ok</span>' : '<span class="badge bad">too fast</span>';
   c.innerHTML = `
-    <div class="card ${sim.targetMet ? 'good' : 'bad'}"><div class="k">Output</div>
+    <div class="card ${sim.targetMet ? 'good' : 'bad'}"><div class="k">Output (batch avg)</div>
       <div class="v">${fmt(sim.sBox, 2)}<small> s/SKU</small> ${tgt}</div></div>
+    <div class="card"><div class="k">Output (steady)</div>
+      <div class="v">${fmt(sim.steadySBox, 2)}<small> s/SKU</small></div>
+      <div class="k" style="text-transform:none;margin-top:3px">long run · ≈ ${fmt(sim.steadyCartonsPerHour, 0)}/h</div></div>
     <div class="card"><div class="k">Cartons / hour</div>
       <div class="v">${fmt(sim.cartonsPerHour, 0)}<small> /h</small></div></div>
-    <div class="card"><div class="k">Batch time (${cfg.cartons})</div>
-      <div class="v">${fmt(sim.idealBatchTime, 1)}<small> s</small></div></div>
+    <div class="card"><div class="k">Batch time (${sim.totalCartons} cartons)</div>
+      <div class="v">${fmt(sim.idealBatchTime, 1)}<small> s</small></div>
+      <div class="k" style="text-transform:none;margin-top:3px">${sim.cartons} robots × ${sim.cartonsPerRobot}</div></div>
     <div class="card ${sim.beltOk ? '' : 'bad'}"><div class="k">Belt speed</div>
       <div class="v">${fmt(sim.beltSpeed, 2)}<small> m/s</small> ${blt}</div></div>
     ${sim.continuous
@@ -948,7 +981,9 @@ function drawSyncCanvas(t) {
       ctx.beginPath(); ctx.arc(pullX, ringCy, ringR, 0, Math.PI * 2); ctx.lineWidth = 7; ctx.strokeStyle = '#3fd07a'; ctx.stroke();
       cTxt(ctx, 'ready', pullX, ringCy, '#3fd07a', 14, 'center', '700');
     }
-    cTxt(ctx, `Robot ${r + 1} · Carton ${r + 1}`, pullX, ringCy + ringR + 16, '#8b98a8', 13, 'center');
+    const act = placing || onWait || (handing && handing.pl);
+    const seq = act ? `carton ${Math.floor(act.carton / sim.cartons) + 1}/${sim.cartonsPerRobot}` : `${sim.cartonsPerRobot} carton${sim.cartonsPerRobot > 1 ? 's' : ''}`;
+    cTxt(ctx, `Robot ${r + 1} · ${seq}`, pullX, ringCy + ringR + 16, '#8b98a8', 13, 'center');
   }
 }
 
