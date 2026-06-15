@@ -151,27 +151,30 @@ function runSimulation(c) {
   let totalWait = 0, pushWait = 0, beltDoneTime = 0;
 
   if (c.handoff === 'sync') {
-    let advance = 0, time = 0, lastSetEnd = 0;
+    let advance = 0, time = 0;
+    let waitFree = 0, stationFree = 0;                    // when the (synchronized) waiting / station rows clear
     const lastAdv = maxStation + boxesPerSide;
     while (advance < lastAdv) {
       let dwellEnd = time + c.tDrop;
       const dischargedAfter = advance - maxStation + 1;
-      if (dischargedAfter > 0 && dischargedAfter % setBoxes === 0) {   // a full set is staged
+      if (dischargedAfter > 0 && dischargedAfter % setBoxes === 0) {   // a full set is staged under the robots
         const g = dischargedAfter / setBoxes - 1;
-        const pushStart = Math.max(time, lastSetEnd);     // staged; wait for robots to be free
-        const pushEnd = pushStart + tPush;                // one synchronized push-off (belt frozen)
+        const pushStart = Math.max(time, waitFree);       // push only once the waiting row is clear
+        const pushEnd = pushStart + tPush;                // one synchronized push-off (belt frozen) → into WAITING
         totalWait += Math.max(0, pushStart - time);
         pushWait += Math.max(0, tPush - c.tDrop);
         dwellEnd = Math.max(dwellEnd, pushEnd);
-        const placeStart = pushEnd, placeEnd = placeStart + c.tLayer;
+        const placeStart = Math.max(pushEnd, stationFree);// advance WAITING → STATION once the station is free
+        const placeEnd = placeStart + c.tLayer;           // robots place in parallel; belt is free meanwhile
         for (let cn = 0; cn < cartons; cn++) {
           const k = g * cartons + cn;
           if (k >= builds.length) break;
-          pulls[cn].push({ layer: builds[k].layer, tp: pushStart, placeStart, placeEnd, build: k });
+          pulls[cn].push({ layer: builds[k].layer, tp: pushStart, waitStart: pushEnd, placeStart, placeEnd, build: k });
           robotBusy[cn].push({ start: placeStart, end: placeEnd, layer: builds[k].layer, tp: pushStart });
           buildPullTime[k] = pushStart;
         }
-        lastSetEnd = placeEnd;
+        waitFree = placeStart;                            // waiting clears when the set advances to the station
+        stationFree = placeEnd;                           // station clears when placement finishes
       }
       startTime.push(time); advAfter.push(advance); dwellArr.push(dwellEnd - time);
       moveStartAt[advance] = dwellEnd;
@@ -836,8 +839,11 @@ function drawSyncCanvas(t) {
   const cRsync = r => (r - cartons) * cols;
   const bc = 36, bgap = 3;
   const blockW = cols * bc + (cols - 1) * bgap, blockH = sides * bc + (sides - 1) * bgap;
-  const stnY = lastBeltY + 110;                       // station block (below belt)
-  const ringR = 36, ringCy = stnY + blockH + 78;
+  // robots packed cols apart → no horizontal room for two blocks; stack the
+  // waiting buffer above the station, both directly under the robot's belt cell.
+  const waitY = lastBeltY + 56;                       // waiting buffer (just below belt)
+  const stnY = waitY + blockH + 42;                   // station (below waiting)
+  const ringR = 34, ringCy = stnY + blockH + 64;
   const pullXOf = r => worldX(cRsync(r));
   const beltLeftX = worldX(cellMaxW) - CELL * 0.4;
   const beltRightX = pullXOf(0) + blockW / 2 + 60;    // robot 0 is furthest downstream
@@ -862,9 +868,9 @@ function drawSyncCanvas(t) {
     }
     ctx.globalAlpha = 1;
   };
-  const blockOutline = (cx, hot) => {
-    if (hot) cBox(ctx, cx - blockW / 2 - 4, stnY - 4, blockW + 8, blockH + 8, '#13202e', '#4ea1ff', 1.5, 4);
-    else { ctx.setLineDash([4, 4]); cBox(ctx, cx - blockW / 2 - 4, stnY - 4, blockW + 8, blockH + 8, null, '#26313f', 1.2, 4); ctx.setLineDash([]); }
+  const blockOutline = (cx, topY, hot) => {
+    if (hot) cBox(ctx, cx - blockW / 2 - 4, topY - 4, blockW + 8, blockH + 8, '#13202e', '#4ea1ff', 1.5, 4);
+    else { ctx.setLineDash([4, 4]); cBox(ctx, cx - blockW / 2 - 4, topY - 4, blockW + 8, blockH + 8, null, '#26313f', 1.2, 4); ctx.setLineDash([]); }
   };
 
   // is a synchronized push-down happening right now?
@@ -872,37 +878,44 @@ function drawSyncCanvas(t) {
   let flash = false;
   for (const pt of pushTimes) if (t >= pt && t < pt + Math.min(0.6, tPush + 0.2)) { flash = true; break; }
 
-  cTxt(ctx, `SYNCHRONIZED PUSH-DOWN — the chain stages all ${cartons} layers, then all robots push off together${flash ? '   ▼ PUSH' : ''}`,
-    beltLeftX + 4, stnY - 34, '#8b98a8', 14, 'left');
+  cTxt(ctx, `SYNCHRONIZED PUSH-DOWN — the chain stages all ${cartons} layers, all robots push off into WAITING together${flash ? '   ▼ PUSH' : ''}`,
+    beltLeftX + 4, waitY - 30, '#8b98a8', 14, 'left');
 
   for (let r = 0; r < cartons; r++) {
     const pullX = pullXOf(r);
 
-    // this robot's current layer: dropping (hand-off) and/or placing
-    let placing = null, handing = null;
+    // this robot may have one layer being pushed / waiting and another placing
+    let handing = null, onWait = null, placing = null;
     for (const pl of sim.pulls[r]) {
       if (t < pl.tp || t >= pl.placeEnd) continue;
-      if (t < pl.tp + tPush) handing = { pl, f: (t - pl.tp) / tPush };
-      if (t >= pl.placeStart && t < pl.placeEnd) placing = pl;
+      if (t < pl.waitStart) handing = { pl, f: (t - pl.tp) / tPush };  // belt → waiting (push-off)
+      else if (t < pl.placeStart) onWait = pl;                          // sitting in the waiting buffer
+      else placing = pl;                                                // advanced to station, robot placing
     }
 
-    // pull-off marker from belt down to the station while pushing
+    // pull-off marker from belt down to the waiting buffer while pushing
     if (handing) {
       ctx.setLineDash([5, 5]); ctx.strokeStyle = '#4ea1ff'; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(pullX, beltY(0) - boxW / 2); ctx.lineTo(pullX, stnY); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(pullX, beltY(0) - boxW / 2); ctx.lineTo(pullX, waitY); ctx.stroke(); ctx.setLineDash([]);
     }
 
-    // station block (directly under the robot's belt position)
-    cTxt(ctx, 'station', pullX, stnY - 16, '#54627a', 13, 'center');
-    blockOutline(pullX, !!(placing || handing));
-    if (placing && !handing) drawBlock(pullX, stnY, placing.layer, false);
-
-    // hand-off: the layer block drops belt → station
+    // waiting block
+    cTxt(ctx, 'waiting', pullX, waitY - 14, '#54627a', 12, 'center');
+    blockOutline(pullX, waitY, !!(onWait || handing));
+    if (onWait) drawBlock(pullX, waitY, onWait.layer, false);
     if (handing) {
-      const yy = beltY(0) + handing.f * (stnY - beltY(0));
+      const yy = beltY(0) + handing.f * (waitY - beltY(0));
       drawBlock(pullX, yy, handing.pl.layer, false);
-      cTxt(ctx, '▼', pullX, beltY(sides - 1) + 30, '#4ea1ff', 20, 'center', '700');
+      cTxt(ctx, '▼', pullX, beltY(sides - 1) + 28, '#4ea1ff', 18, 'center', '700');
     }
+
+    // station block
+    cTxt(ctx, 'station', pullX, stnY - 14, '#54627a', 12, 'center');
+    blockOutline(pullX, stnY, !!placing);
+    if (placing) drawBlock(pullX, stnY, placing.layer, false);
+    // advancing waiting → station at the moment placement starts
+    if (placing && (t - placing.placeStart) < Math.min(0.5, tPush + 0.15))
+      cTxt(ctx, '▼', pullX, (waitY + blockH + stnY) / 2, '#4ea1ff', 18, 'center', '700');
 
     // robot ring
     ctx.beginPath(); ctx.arc(pullX, ringCy, ringR, 0, Math.PI * 2);
@@ -912,13 +925,13 @@ function drawSyncCanvas(t) {
       const prog = Math.max(0, Math.min(1, (t - placing.placeStart) / (placing.placeEnd - placing.placeStart)));
       ctx.beginPath(); ctx.arc(pullX, ringCy, ringR, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
       ctx.lineWidth = 7; ctx.strokeStyle = '#ff5c5c'; ctx.lineCap = 'round'; ctx.stroke(); ctx.lineCap = 'butt';
-      cTxt(ctx, (placing.placeEnd - t).toFixed(1) + 's', pullX, ringCy - 4, '#ff8c8c', 16, 'center', '700');
-      cTxt(ctx, 'L' + (placing.layer + 1), pullX, ringCy + 13, '#8b98a8', 11, 'center');
+      cTxt(ctx, (placing.placeEnd - t).toFixed(1) + 's', pullX, ringCy - 4, '#ff8c8c', 15, 'center', '700');
+      cTxt(ctx, 'L' + (placing.layer + 1), pullX, ringCy + 12, '#8b98a8', 11, 'center');
     } else {
       ctx.beginPath(); ctx.arc(pullX, ringCy, ringR, 0, Math.PI * 2); ctx.lineWidth = 7; ctx.strokeStyle = '#3fd07a'; ctx.stroke();
       cTxt(ctx, 'ready', pullX, ringCy, '#3fd07a', 14, 'center', '700');
     }
-    cTxt(ctx, `Robot ${r + 1} · Carton ${r + 1}`, pullX, ringCy + ringR + 18, '#8b98a8', 13, 'center');
+    cTxt(ctx, `Robot ${r + 1} · Carton ${r + 1}`, pullX, ringCy + ringR + 16, '#8b98a8', 13, 'center');
   }
 }
 
