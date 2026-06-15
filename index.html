@@ -51,12 +51,13 @@
             <option value="layer">Layer-major (each layer ×6)</option>
             <option value="carton">Carton-major (full carton, then next)</option>
           </select></label>
-        <label class="row"><span class="lab">Robot handoff</span>
+        <label class="row"><span class="lab">Operating mode</span>
           <select id="handoff">
-            <option value="sync">Synchronized push-down (all 6)</option>
-            <option value="independent">Independent per robot</option>
+            <option value="continuous">Continuous belt + synchronized push</option>
+            <option value="sync">Indexed belt + synchronized push</option>
+            <option value="independent">Indexed belt + independent per robot</option>
           </select></label>
-        <div class="hint"><b>Pass-by (independent):</b> one belt past the robots; each layer is pushed off at its own robot (≈30 separate belt freezes). <b>Synchronized:</b> the chain stages all 6 layers, then one belt freeze pushes them all off together into the <b>waiting</b> row (≈5 freezes); robots then advance each layer <b>waiting → station</b> and place while the belt is free to stage the next set. Faster — the waiting buffer overlaps the push-off and placement with belt motion. Switch to compare.</div>
+        <div class="hint"><b>Continuous:</b> the belt never indexes — it runs at a constant speed and only stops to push all 6 layers off at once (no per-takt accel/decel, no belt-still drop). Set the belt speed below (or back-solve it from the target). <b>Indexed + synchronized:</b> belt start–stops each takt to drop, stages all 6 layers, one belt freeze pushes them into the <b>waiting</b> row, robots place <b>waiting → station</b> while the belt stages the next set. <b>Independent:</b> one belt past the robots, each layer pushed off at its own robot (≈30 separate freezes). Switch to compare.</div>
       </div>
     </details>
 

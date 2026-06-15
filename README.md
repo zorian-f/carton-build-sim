@@ -59,6 +59,31 @@ output      = batch time ÷ total SKUs             [s per SKU]
 
 The **"takt one SKU further"** motion is the takt time × cell pitch.
 
+### Belt motion: indexed vs continuous (Operating mode)
+
+- **Indexed** — the belt start–stops every takt: it stands still for the drop,
+  then accelerates/indexes one pitch. Belt speed above is the *peak while
+  indexing*; the belt is actually moving only `move ÷ (move + drop)` of the time.
+- **Continuous** — the belt runs at a constant speed and **only stops for the
+  synchronized push-off**; SKUs are dropped onto the moving belt (the fall time
+  overlaps motion, so there is no belt-still drop). No per-takt accel/decel.
+
+Because the indexed belt moves only a fraction of each takt, a **continuous belt
+hits the same throughput at a much lower speed** — at the default cell, ≈ 0.40
+m/s continuous matches what the indexed belt does at 0.67 m/s peak.
+
+Per set of `cartons` layers (`setBoxes = cartons × cols` cells per side) the
+continuous cycle is `setBoxes·cellPitch ÷ v + tPush`, overlapped with the robots'
+`tLayer` via the waiting buffer. The belt stops being the bottleneck once
+
+```
+v ≥ setBoxes · cellPitch ÷ (tLayer − tPush)
+```
+
+above which the robots cap throughput. The **Target back-solve** computes the
+exact continuous speed needed for a given output (and flags the robot-bound
+floor if the belt alone can't reach it).
+
 ### Robot stage (one belt, in series, back-pressure)
 
 The assembled layers ride **one belt past the robots in series** (spatial

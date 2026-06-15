@@ -31,7 +31,7 @@ function defaultCfg() {
     tPush: 1.0,        // s to push a layer off the belt at a robot (overlaps drops)
     tLayer: 12,        // s for a robot to place one layer
     order: 'layer',
-    handoff: 'sync',   // 'sync' = synchronized push-down of all robots; 'independent'
+    handoff: 'continuous', // 'continuous' = nonstop belt + sync push; 'sync' = indexed + sync push; 'independent'
     targetT: 0.5,      // target s / SKU (finished output)
     pitchMm: 185,      // SKU edge along travel
     gapMm: 15,         // gap between consecutive SKUs
@@ -138,7 +138,9 @@ function runSimulation(c) {
      SYNC: belt stages a full set of `cartons` layers, then ALL robots are
        pushed-down together (one belt freeze) and place in parallel.
      Both produce the same arrays so the canvas + metrics work. */
-  const taktTime = c.tMove + c.tDrop;
+  const cont = c.handoff === 'continuous';           // belt runs continuously, only stops to push
+  const dropDwell = cont ? 0 : c.tDrop;              // belt-still time per cell (0 ⇒ drop onto a moving belt)
+  const taktTime = c.tMove + dropDwell;
   const tPush = Math.max(0, c.tPush);
   const robotSpacing = 2 * cols + 2;                 // belt cells between robots (pass-by)
   const cR = r => -(2 + r * robotSpacing);           // pick cell for robot r (pass-by)
@@ -150,19 +152,19 @@ function runSimulation(c) {
   const buildPullTime = new Array(builds.length).fill(Infinity);
   let totalWait = 0, pushWait = 0, beltDoneTime = 0;
 
-  if (c.handoff === 'sync') {
+  if (c.handoff === 'sync' || cont) {
     let advance = 0, time = 0;
     let waitFree = 0, stationFree = 0;                    // when the (synchronized) waiting / station rows clear
     const lastAdv = maxStation + boxesPerSide;
     while (advance < lastAdv) {
-      let dwellEnd = time + c.tDrop;
+      let dwellEnd = time + dropDwell;
       const dischargedAfter = advance - maxStation + 1;
       if (dischargedAfter > 0 && dischargedAfter % setBoxes === 0) {   // a full set is staged under the robots
         const g = dischargedAfter / setBoxes - 1;
         const pushStart = Math.max(time, waitFree);       // push only once the waiting row is clear
         const pushEnd = pushStart + tPush;                // one synchronized push-off (belt frozen) → into WAITING
         totalWait += Math.max(0, pushStart - time);
-        pushWait += Math.max(0, tPush - c.tDrop);
+        pushWait += Math.max(0, tPush - dropDwell);
         dwellEnd = Math.max(dwellEnd, pushEnd);
         const placeStart = Math.max(pushEnd, stationFree);// advance WAITING → STATION once the station is free
         const placeEnd = placeStart + c.tLayer;           // robots place in parallel; belt is free meanwhile
@@ -227,7 +229,7 @@ function runSimulation(c) {
   const idealBatchTime = allDoneTime;                     // all cartons placed
   // bottleneck: who is the slower stage (layers per second)?
   const robotGates = totalWait > 0.5;                  // the belt actually waited on robots
-  const produceBatchTime = cartons * cols * (c.tMove + Math.max(c.tDrop, tPush));
+  const produceBatchTime = cartons * cols * (c.tMove + Math.max(dropDwell, tPush));
   const robotCycle = Math.max(produceBatchTime, c.tLayer);
 
   /* ---- 6. magazine fire totals ---- */
@@ -269,7 +271,7 @@ function runSimulation(c) {
     boxesPerSide, lastDischargeTakt, dischargeTakt, dropTaktOf, nMags,
     startTime, advAfter, dwellArr, moveStartAt, robotBusy, pulls, buildPullTime, cR, robotSpacing,
     idealBatchTime, allDoneTime, beltDoneTime, totalWait, pushWait, produceBatchTime,
-    robotCycle, robotGates, taktTime,
+    robotCycle, robotGates, taktTime, continuous: cont, dropDwell,
     cellPitchM, beltSpeed, beltOk, sBox, cartonsPerHour,
     targetMet, firesTotal, mags, cap,
     totalRefills, opUtil, recommendedOps,
@@ -439,9 +441,16 @@ function recompute() {
   sumEl.textContent = `Σ recipe = ${recipeSum} / ${pc} ${okSum ? '✓' : '✗ must match carton size'}`;
 
   const pitch = (cfg.pitchMm + cfg.gapMm) / 1000;
-  $('belt-derived').textContent = sim.valid
-    ? `cell pitch ${(pitch * 1000).toFixed(0)} mm · takt ${(cfg.tMove + cfg.tDrop).toFixed(2)} s · belt speed ${sim.beltSpeed.toFixed(2)} m/s ${sim.beltOk ? '≤' : '>'} max ${cfg.maxBeltSpeed.toFixed(2)}`
-    : `cell pitch ${(pitch * 1000).toFixed(0)} mm`;
+  $('belt-derived').textContent = !sim.valid
+    ? `cell pitch ${(pitch * 1000).toFixed(0)} mm`
+    : sim.continuous
+      ? `cell pitch ${(pitch * 1000).toFixed(0)} mm · continuous belt ${sim.beltSpeed.toFixed(2)} m/s ${sim.beltOk ? '≤' : '>'} max ${cfg.maxBeltSpeed.toFixed(2)} · drop overlaps motion (no belt-still drop)`
+      : `cell pitch ${(pitch * 1000).toFixed(0)} mm · takt ${(cfg.tMove + cfg.tDrop).toFixed(2)} s · belt speed ${sim.beltSpeed.toFixed(2)} m/s ${sim.beltOk ? '≤' : '>'} max ${cfg.maxBeltSpeed.toFixed(2)}`;
+  // drop time only stops the belt in indexed modes
+  const dropOff = cfg.handoff === 'continuous';
+  ['tDrop', 'tDrop-n'].forEach(id => { const e = $(id); if (e) e.disabled = dropOff; });
+  const dropRow = $('tDrop') && $('tDrop').closest('.row');
+  if (dropRow) dropRow.style.opacity = dropOff ? 0.45 : 1;
   // reflect the derived belt speed back into its input (unless the user is editing it)
   const bsEl = $('beltSpeed');
   if (bsEl && sim.valid && isFinite(sim.beltSpeed) && document.activeElement !== bsEl)
@@ -464,7 +473,9 @@ function renderBacksolve() {
   ];
   const sg = sim.suggest;
   if (sg && sg.feasible)
-    lines.push(`set move ≤ ${sg.tMove.toFixed(2)} s → belt ${sg.beltSpeed.toFixed(2)} m/s`);
+    lines.push(sim.continuous
+      ? `run belt ≥ ${sg.beltSpeed.toFixed(2)} m/s (continuous)`
+      : `set move ≤ ${sg.tMove.toFixed(2)} s → belt ${sg.beltSpeed.toFixed(2)} m/s`);
   else if (sg)
     lines.push(`✗ belt can't reach it — floor ${sg.floor.toFixed(3)} s/SKU (add robots / faster place / less push-off)`);
   el.textContent = lines.join('\n');
@@ -487,9 +498,13 @@ function renderCards() {
       <div class="v">${fmt(sim.idealBatchTime, 1)}<small> s</small></div></div>
     <div class="card ${sim.beltOk ? '' : 'bad'}"><div class="k">Belt speed</div>
       <div class="v">${fmt(sim.beltSpeed, 2)}<small> m/s</small> ${blt}</div></div>
-    <div class="card"><div class="k">Takt = move + drop</div>
+    ${sim.continuous
+      ? `<div class="card"><div class="k">Belt (continuous)</div>
+      <div class="v">${fmt(sim.beltSpeed, 2)}<small> m/s</small></div>
+      <div class="k" style="text-transform:none;margin-top:3px">nonstop · ${fmt(sim.taktTime, 2)}s / cell · stops ${fmt(cfg.tPush, 1)}s to push</div></div>`
+      : `<div class="card"><div class="k">Takt = move + drop</div>
       <div class="v">${fmt(cfg.tMove + cfg.tDrop, 2)}<small> s</small></div>
-      <div class="k" style="text-transform:none;margin-top:3px">${fmt(cfg.tMove, 2)}s move + ${fmt(cfg.tDrop, 2)}s drop</div></div>
+      <div class="k" style="text-transform:none;margin-top:3px">${fmt(cfg.tMove, 2)}s move + ${fmt(cfg.tDrop, 2)}s drop</div></div>`}
     <div class="card ${isFinite(sim.opUtil) && sim.opUtil > 1 ? 'bad' : ''}"><div class="k">Operator load</div>
       <div class="v">${fmt(sim.opUtil * 100, 0)}<small> %</small></div></div>`;
 }
@@ -601,7 +616,7 @@ function cTxt(ctx, s, x, y, color, size, align, weight) {
 /* dispatch to the renderer for the active handoff mode */
 function drawStageCanvas(t) {
   if (!cv) return;
-  if (cfg.handoff === 'sync') drawSyncCanvas(t);
+  if (cfg.handoff === 'sync' || cfg.handoff === 'continuous') drawSyncCanvas(t);
   else drawPassbyCanvas(t);
 }
 
@@ -878,8 +893,10 @@ function drawSyncCanvas(t) {
   let flash = false;
   for (const pt of pushTimes) if (t >= pt && t < pt + Math.min(0.6, tPush + 0.2)) { flash = true; break; }
 
-  cTxt(ctx, `SYNCHRONIZED PUSH-DOWN — the chain stages all ${cartons} layers, all robots push off into WAITING together${flash ? '   ▼ PUSH' : ''}`,
-    beltLeftX + 4, waitY - 30, '#8b98a8', 14, 'left');
+  const title = cfg.handoff === 'continuous'
+    ? `CONTINUOUS BELT @ ${sim.beltSpeed.toFixed(2)} m/s — runs nonstop, only freezes to push all ${cartons} layers into WAITING`
+    : `INDEXED BELT — stages all ${cartons} layers, then one freeze pushes them all into WAITING together`;
+  cTxt(ctx, `${title}${flash ? '   ▼ PUSH' : ''}`, beltLeftX + 4, waitY - 30, '#8b98a8', 14, 'left');
 
   for (let r = 0; r < cartons; r++) {
     const pullX = pullXOf(r);
@@ -967,7 +984,9 @@ function renderWarnings() {
   if (!sim.targetMet) {
     const sg = sim.suggest;
     const tip = sg && sg.feasible
-      ? `Set conveyor move ≤ ${sg.tMove.toFixed(2)} s (belt ${sg.beltSpeed.toFixed(2)} m/s).`
+      ? (sim.continuous
+          ? `Run the belt at ≥ ${sg.beltSpeed.toFixed(2)} m/s (continuous).`
+          : `Set conveyor move ≤ ${sg.tMove.toFixed(2)} s (belt ${sg.beltSpeed.toFixed(2)} m/s).`)
       : `Belt speed alone can't reach it — floor ≈ ${sg ? sg.floor.toFixed(2) : '?'} s/SKU. Add robots, speed up placement, or lower push-off time.`;
     items.push(`<div class="warn-item bad"><b>Below target.</b> ${sim.sBox.toFixed(2)} s/SKU vs target ${cfg.targetT.toFixed(2)}. ${tip}</div>`);
   } else {
@@ -988,8 +1007,10 @@ function renderWarnings() {
   else if (cfg.operators > 0 && sim.totalRefills > 0)
     items.push(`<div class="warn-item ok"><b>Operator load OK.</b> ${sim.totalRefills} refills over the batch ≈ ${(sim.opUtil * 100).toFixed(0)}% of ${cfg.operators}-operator time.</div>`);
 
-  if (sim.pushWait > 0.5)
-    items.push(`<div class="warn-item"><b>Push-off slower than the drop.</b> Each push-off holds the belt still for ${cfg.tPush.toFixed(1)}s vs a ${cfg.tDrop.toFixed(1)}s drop → +${sim.pushWait.toFixed(1)}s of belt standstill over the batch. Lower the push-off time (or it caps throughput).</div>`);
+  if (sim.continuous && sim.pushWait > 0.5)
+    items.push(`<div class="warn-item"><b>Push-off is the only belt stop.</b> The belt runs nonstop except ${cfg.cartons === 1 ? '' : sim.layers + ' × '}${cfg.tPush.toFixed(1)}s push freezes → ${sim.pushWait.toFixed(1)}s belt-still over the batch. Everything else (the drop) overlaps belt motion.</div>`);
+  else if (sim.pushWait > 0.5)
+    items.push(`<div class="warn-item"><b>Push-off slower than the drop.</b> Each push-off holds the belt still for ${cfg.tPush.toFixed(1)}s vs a ${cfg.tDrop.toFixed(1)}s drop → +${sim.pushWait.toFixed(1)}s of belt standstill over the batch. Lower the push-off time, or run continuous mode so the drop never stops the belt.</div>`);
 
   if (sim.robotGates)
     items.push(`<div class="warn-item"><b>Robots are the bottleneck.</b> The belt delivers every layer by ${sim.beltDoneTime.toFixed(1)}s, but placing (${cfg.tLayer}s each, every ${cfg.cartons}th layer per robot) only finishes at ${sim.allDoneTime.toFixed(1)}s. Speed up placement or add robots.${sim.totalWait > 0.5 ? ` Belt also held ${sim.totalWait.toFixed(1)}s by full buffers.` : ''}</div>`);
