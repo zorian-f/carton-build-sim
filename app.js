@@ -269,7 +269,12 @@ function runSimulation(c) {
   const beltOk = beltSpeed <= c.maxBeltSpeed + 1e-9;
   const sBox = idealBatchTime / totalBoxes;
   const cartonsPerHour = totalCartons / (idealBatchTime / 3600);
-  const targetMet = sBox <= c.targetT + 1e-9;
+  // judge at the displayed precision (2 dp) so an output shown as 0.50 vs a 0.50
+  // target counts as met (no float-noise red). steady ≤ batch always, so steadyMet
+  // is "reachable with enough cartons/robot" even when this batch is above target.
+  const meetsTarget = v => Math.round(v * 100) <= Math.round(c.targetT * 100);
+  const targetMet = meetsTarget(sBox);          // this batch (avg, incl. startup)
+  const steadyMet = meetsTarget(steadySBox);    // long-run / reachable rate
 
   /* ---- 8. refill analysis (analytic) ---- */
   const cap = c.capacity;
@@ -299,7 +304,7 @@ function runSimulation(c) {
     robotCycle, robotGates, taktTime, continuous: cont, dropDwell,
     steadySBox, steadyCartonsPerHour, steadyPeriod, skusPerSet,
     cellPitchM, beltSpeed, beltOk, sBox, cartonsPerHour,
-    targetMet, firesTotal, mags, cap,
+    targetMet, steadyMet, firesTotal, mags, cap,
     totalRefills, opUtil, recommendedOps,
   });
   return res;
@@ -494,11 +499,11 @@ function renderBacksolve() {
   const el = $('backsolve');
   el.style.whiteSpace = 'pre';
   if (!sim || !sim.valid) { el.className = 'recipe-sum'; el.textContent = '—'; return; }
-  const ok = sim.targetMet;
-  el.className = 'recipe-sum ' + (ok ? 'ok' : 'bad');
+  const ok = sim.targetMet, reach = sim.steadyMet;
+  el.className = 'recipe-sum ' + (ok ? 'ok' : reach ? '' : 'bad');
   const lines = [
-    `current ${sim.sBox.toFixed(3)} s/SKU  ·  target ${cfg.targetT.toFixed(2)}`,
-    ok ? `✓ target met` : `✗ too slow`,
+    `batch ${sim.sBox.toFixed(3)} · steady ${sim.steadySBox.toFixed(3)} s/SKU  ·  target ${cfg.targetT.toFixed(2)}`,
+    ok ? `✓ target met` : reach ? `✓ met at steady — raise cartons/robot` : `✗ below target`,
   ];
   const sg = sim.suggest;
   if (sg && sg.feasible)
@@ -516,13 +521,16 @@ function escapeHtml(s) { return String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp
 function renderCards() {
   const c = $('cards');
   if (!sim || !sim.valid) { c.innerHTML = `<div class="card bad"><div class="k">status</div><div class="v" style="font-size:13px">${sim ? escapeHtml(sim.message) : ''}</div></div>`; return; }
-  const tgt = sim.targetMet ? '<span class="badge ok">meets target</span>' : '<span class="badge bad">below target</span>';
+  const tgt = sim.targetMet ? '<span class="badge ok">meets target</span>'
+    : sim.steadyMet ? '<span class="badge warn">meets at steady</span>'
+    : '<span class="badge bad">below target</span>';
+  const stgt = sim.steadyMet ? '<span class="badge ok">meets target</span>' : '<span class="badge bad">below target</span>';
   const blt = sim.beltOk ? '<span class="badge ok">ok</span>' : '<span class="badge bad">too fast</span>';
   c.innerHTML = `
-    <div class="card ${sim.targetMet ? 'good' : 'bad'}"><div class="k">Output (batch avg)</div>
+    <div class="card ${sim.targetMet ? 'good' : (sim.steadyMet ? '' : 'bad')}"><div class="k">Output (batch avg)</div>
       <div class="v">${fmt(sim.sBox, 2)}<small> s/SKU</small> ${tgt}</div></div>
-    <div class="card"><div class="k">Output (steady)</div>
-      <div class="v">${fmt(sim.steadySBox, 2)}<small> s/SKU</small></div>
+    <div class="card ${sim.steadyMet ? 'good' : 'bad'}"><div class="k">Output (steady)</div>
+      <div class="v">${fmt(sim.steadySBox, 2)}<small> s/SKU</small> ${stgt}</div>
       <div class="k" style="text-transform:none;margin-top:3px">long run · ≈ ${fmt(sim.steadyCartonsPerHour, 0)}/h</div></div>
     <div class="card"><div class="k">Cartons / hour</div>
       <div class="v">${fmt(sim.cartonsPerHour, 0)}<small> /h</small></div></div>
@@ -1016,16 +1024,18 @@ function renderWarnings() {
   if (!sim || !sim.valid) { el.innerHTML = `<div class="warn-item bad">${sim ? escapeHtml(sim.message) : ''}</div>`; return; }
   const items = [];
 
-  if (!sim.targetMet) {
+  if (sim.targetMet) {
+    items.push(`<div class="warn-item ok"><b>Target met.</b> batch avg ${sim.sBox.toFixed(2)} s/SKU ≈ ${fmt(sim.cartonsPerHour, 0)} cartons/h (steady ${sim.steadySBox.toFixed(2)}).</div>`);
+  } else if (sim.steadyMet) {
+    items.push(`<div class="warn-item"><b>Target reached at steady state.</b> This batch averages ${sim.sBox.toFixed(2)} s/SKU (startup included), but the long-run rate ${sim.steadySBox.toFixed(2)} s/SKU meets target ${cfg.targetT.toFixed(2)}. Raise <b>cartons per robot</b> (now ${cfg.cartonsPerRobot}) so the one-time startup amortises away.</div>`);
+  } else {
     const sg = sim.suggest;
     const tip = sg && sg.feasible
       ? (sim.continuous
           ? `Run the belt at ≥ ${sg.beltSpeed.toFixed(2)} m/s (continuous).`
           : `Set conveyor move ≤ ${sg.tMove.toFixed(2)} s (belt ${sg.beltSpeed.toFixed(2)} m/s).`)
-      : `Belt speed alone can't reach it — floor ≈ ${sg ? sg.floor.toFixed(2) : '?'} s/SKU. Add robots, speed up placement, or lower push-off time.`;
-    items.push(`<div class="warn-item bad"><b>Below target.</b> ${sim.sBox.toFixed(2)} s/SKU vs target ${cfg.targetT.toFixed(2)}. ${tip}</div>`);
-  } else {
-    items.push(`<div class="warn-item ok"><b>Target met.</b> ${sim.sBox.toFixed(2)} s/SKU ≈ ${fmt(sim.cartonsPerHour, 0)} cartons/h.</div>`);
+      : `Even at steady state the rate is ${sim.steadySBox.toFixed(2)} s/SKU — belt speed alone can't reach it. Add robots, speed up placement, or lower push-off time.`;
+    items.push(`<div class="warn-item bad"><b>Below target.</b> ${sim.sBox.toFixed(2)} s/SKU (steady ${sim.steadySBox.toFixed(2)}) vs target ${cfg.targetT.toFixed(2)}. ${tip}</div>`);
   }
 
   if (!sim.beltOk)
