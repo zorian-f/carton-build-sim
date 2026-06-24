@@ -15,22 +15,24 @@ const PALETTE = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6',
 
 function defaultCfg() {
   return {
-    variants: [
-      { name: 'A', count: 12, color: PALETTE[0] },
-      { name: 'B', count: 8,  color: PALETTE[1] },
-      { name: 'C', count: 4,  color: PALETTE[2] },
-      { name: 'D', count: 4,  color: PALETTE[3] },
-      { name: 'E', count: 2,  color: PALETTE[4] },
+    variants: [                          // 7 products in a 30-unit carton (sums to layers×sides×cols = 30)
+      { name: 'A', count: 8, color: PALETTE[0] },
+      { name: 'B', count: 6, color: PALETTE[1] },
+      { name: 'C', count: 5, color: PALETTE[2] },
+      { name: 'D', count: 4, color: PALETTE[3] },
+      { name: 'E', count: 3, color: PALETTE[4] },
+      { name: 'F', count: 2, color: PALETTE[5] },
+      { name: 'G', count: 2, color: PALETTE[6] },
     ],
     layers: 5,
     sides: 2,
     cols: 3,
     cartons: 6,           // parallel robots (one carton each per round)
     cartonsPerRobot: 1,   // cartons each robot fills in sequence (after one is full → next)
-    tMove: 0.3,        // s for the belt to index one pitch (belt moving)
+    tMove: 1.0,        // s for the belt to index one pitch (belt moving) → 0.2 m/s at the default 200 mm pitch
     tDrop: 0.2,        // s for a SKU to fall from the magazine (belt still)
     tPush: 1.0,        // s to push a layer off the belt at a robot (overlaps drops)
-    tLayer: 12,        // s for a robot to place one layer
+    tLayer: 20,        // s for a robot to place one layer
     order: 'layer',
     handoff: 'continuous', // 'continuous' = nonstop belt + sync push; 'sync' = indexed + sync push; 'independent'
     targetT: 0.5,      // target s / SKU (finished output)
@@ -521,16 +523,12 @@ function escapeHtml(s) { return String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp
 function renderCards() {
   const c = $('cards');
   if (!sim || !sim.valid) { c.innerHTML = `<div class="card bad"><div class="k">status</div><div class="v" style="font-size:13px">${sim ? escapeHtml(sim.message) : ''}</div></div>`; return; }
-  const tgt = sim.targetMet ? '<span class="badge ok">meets target</span>'
-    : sim.steadyMet ? '<span class="badge warn">meets at steady</span>'
-    : '<span class="badge bad">below target</span>';
-  const stgt = sim.steadyMet ? '<span class="badge ok">meets target</span>' : '<span class="badge bad">below target</span>';
   const blt = sim.beltOk ? '<span class="badge ok">ok</span>' : '<span class="badge bad">too fast</span>';
   c.innerHTML = `
-    <div class="card ${sim.targetMet ? 'good' : (sim.steadyMet ? '' : 'bad')}"><div class="k">Output (batch avg)</div>
-      <div class="v">${fmt(sim.sBox, 2)}<small> s/SKU</small> ${tgt}</div></div>
-    <div class="card ${sim.steadyMet ? 'good' : 'bad'}"><div class="k">Output (steady)</div>
-      <div class="v">${fmt(sim.steadySBox, 2)}<small> s/SKU</small> ${stgt}</div>
+    <div class="card"><div class="k">Output (batch avg)</div>
+      <div class="v">${fmt(sim.sBox, 2)}<small> s/SKU</small></div></div>
+    <div class="card"><div class="k">Output (steady)</div>
+      <div class="v">${fmt(sim.steadySBox, 2)}<small> s/SKU</small></div>
       <div class="k" style="text-transform:none;margin-top:3px">long run · ≈ ${fmt(sim.steadyCartonsPerHour, 0)}/h</div></div>
     <div class="card"><div class="k">Cartons / hour</div>
       <div class="v">${fmt(sim.cartonsPerHour, 0)}<small> /h</small></div></div>
