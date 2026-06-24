@@ -9,17 +9,31 @@ This is a **sequencing model, not a physics simulation** — it answers
 speed do we get, can we sequence any mix without reversing the belt, and where
 is the bottleneck?"*
 
+## Demo
+
+[![Magazine sequencing simulator running a full batch](media/simulation.gif)](media/simulation.mp4)
+
+*A full 6-carton (180-SKU) batch of the bundled default scenario — a 7-product
+recipe in a 30-unit carton, a continuous belt at 0.20 m/s, and a 20 s robot place
+time. The preview is sped up; click it for the full-resolution video
+([MP4](media/simulation.mp4)).*
+
 ## Run it
 
 Open `index.html` in any modern browser (double-click, or `open index.html`).
-No install, no server, no dependencies.
+No install, no server, no dependencies. A single-file build,
+`magazine-sequencing-simulator.standalone.html`, bundles the model, UI, and styles
+into one HTML file you can open on its own.
 
-## The plant model (confirmed)
+## The model
 
-- Carton = **5 layers × 2 rows × 3 SKUs = 30 SKUs**. SKU = 185 × 120 × 39 mm.
-- Up to **5 variants**, mixed per a **recipe** (counts sum to the carton size).
-- **One magazine per variant per side → 10 magazines**, in **fixed order**
-  along each belt: **A at the front (discharge / robot end) … E at the back**.
+- Carton = **5 layers × 2 rows × 3 SKUs = 30 SKUs** (the default geometry; all of
+  it is configurable). SKU = 185 × 120 × 39 mm.
+- Any number of **variants**, mixed per a **recipe** whose counts sum to the carton
+  size. The bundled default ships with **7 products** in the 30-unit carton.
+- **One magazine per variant per side** (e.g. 7 variants → 14 magazines), in
+  **fixed order** along each belt: **A at the front (discharge / robot end) … the
+  last variant at the back**.
 - **One shared line feeds all 6 robots/cartons.** Each layer is built 6× → a
   batch = 6 × 30 = 180 SKUs. Both sides run in parallel.
 - Each side belt is **one-directional — it never reverses.**
@@ -28,7 +42,7 @@ No install, no server, no dependencies.
 
 Because the belt only moves forward, you sequence by **drop timing**, not belt
 direction. Number each magazine by its distance from the discharge in box
-pitches (A = 1 … E = 5). A box that should leave at stream position `i` from a
+pitches (A = 1 … back magazine = N). A box that should leave at stream position `i` from a
 magazine `d` pitches back is dropped at:
 
 ```
@@ -69,8 +83,9 @@ The **"takt one SKU further"** motion is the takt time × cell pitch.
   overlaps motion, so there is no belt-still drop). No per-takt accel/decel.
 
 Because the indexed belt moves only a fraction of each takt, a **continuous belt
-hits the same throughput at a much lower speed** — at the default cell, ≈ 0.40
-m/s continuous matches what the indexed belt does at 0.67 m/s peak.
+hits the same throughput at a much lower peak speed** than an indexed belt — the
+continuous speed only has to cover the cells in steady flow, not the start–stop
+peak of each index.
 
 Per set of `cartons` layers (`setBoxes = cartons × cols` cells per side) the
 continuous cycle is `setBoxes·cellPitch ÷ v + tPush`, overlapped with the robots'
@@ -131,8 +146,9 @@ so the whole machine can be drawn full-size.
   only holds if a buffer is still full when the next owned layer arrives.
 - **Discharge-stream timeline**: each block = one SKU leaving, colored by
   variant, layer boundaries marked; click to scrub.
-- **Cards / warnings / per-magazine table**: throughput, belt speed vs max,
-  target verdict, and refill feasibility.
+- **Cards / warnings / per-magazine table**: throughput, belt speed vs max, batch
+  time, and operator load. The output-vs-target verdict lives in the **Target
+  (back-solve)** panel and the warnings list.
 
 ## Known simplifications (next-iteration candidates)
 
@@ -148,3 +164,6 @@ so the whole machine can be drawn full-size.
 - `app.js` — model + simulation + rendering (model is unit-testable under Node:
   `require('./app.js')` exposes `runSimulation`, `spreadSequence`, `defaultCfg`)
 - `style.css` — styling
+- `magazine-sequencing-simulator.standalone.html` — single-file build (model, UI,
+  and styles inlined)
+- `media/` — demo video, animated preview
