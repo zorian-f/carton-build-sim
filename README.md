@@ -114,6 +114,94 @@ Effect: each robot must place faster than its layers arrive
 finishes later (the belt delivers, but placements lag); otherwise the **belt
 gates**. The warning panel states which case you're in.
 
+### Column-build variant (15er / 25er) — a 4th operating mode
+
+A different cell layout, selectable as **Operating mode → Column-build variant**.
+**One shared conveyor** (the same belt as the other modes) feeds all the robots.
+Each **push round** it builds **one `2×3` sub-layer per robot** (`robots` of them,
+one after another on the single line), then a **synchronized push** drops that
+round onto the **Übergabeplatz**; three rounds — `2×3, 2×3, 1×3` — assemble each
+robot's **5-high** block. The robots then take **`5×1` columns** (5 at once),
+all in parallel. Two carton types, identical 3-round build, differing only in
+width:
+
+| Carton | Columns (5×1) | SKUs | Robot transfers |
+|--------|---------------|------|-----------------|
+| **15er** | 3 | 15 | 3 column takes |
+| **25er** | 5 | 25 | 5 column takes |
+
+The overlap is **partial**: while the robots empty the Übergabeplatz, the conveyor
+can pre-build and stage only the **first** round on the belt — it can't push (or
+build round 2) until the platz is clear. So one build round hides under
+placement; rounds 2…N and all pushes are serial:
+
+```
+buildRound = robots · cols · takt                        (one 2×3 per robot, one shared line)
+build      = pushRounds · (buildRound + tPush)           (full block: rounds × (build + push))
+place      = cols · placeTime                            (robots in parallel; each takes `cols` 5×1 columns)
+cycle      = build + max(0, place − buildRound)          [for `robots` cartons]
+output     = cycle ÷ (robots · cartonSize)               [s per SKU]
+```
+
+with `takt = move + drop` and `placeTime` (the **Robot place time** slider) metered
+**per 5×1 column**. Because a single conveyor builds `robots × pushRounds`
+sub-layers per cycle (e.g. 6 × 3 = 18), the **block build is always on the
+critical path**; the robots add a wait of `max(0, place − buildRound)` on top. So
+the floor is the conveyor (`build`); more robots only shrink the wait, never below
+it. With the default timings that lands at ≈ **1.18 s/SKU / 203 cartons-h (15er)**
+and ≈ **1.17 s/SKU / 123 /h (25er)**.
+
+The canvas is a **simulation in the same top-down style** as the other modes: the
+belt assembles each round's `2×3` sub-layers (one per robot) and **conveys them**
+to the discharge, where each round is **pushed down** onto the Übergabeplatz
+(filling `2+2+1` into a `5×3` / `5×5` block); the robots then take `5×1` columns
+(5 at once) into their Umkartons — the platz empties **by column**, refills **by
+row**. The cards and warnings table **compare 15er vs 25er**; the variant's own
+control panel picks which carton the canvas animates, and the timeline shows the
+**cycle segments** (`build r1 ‖ place · push · build r2 · push · …`). The model is
+unit-testable under Node via `runColumnBuild(cfg)`.
+
+**Magazine sequencing (full parity with the other modes).** The column variant
+runs the *same* recipe → magazine → staggered-drop machinery as the staggered
+stream. Pick a **Recipe preset** (a few per carton, each summing to its size) — or
+set a **recipe** of variants whose counts sum to the **selected carton** (15 or
+25). Entering column mode auto-loads a valid preset (and stashes your stream
+recipe, restored when you switch back to a belt mode), so it works immediately; the recipe is distributed across the `5×nC` block (`spreadSequence`),
+one **magazine per variant** feeds the single shared belt, and the **staggered
+drop schedule** (`dropTakt = i − stationDist(variant)`) sequences the mix into the
+sub-layers — the reconstructed discharge order equals the intended order, no belt
+reversal. The canvas draws the **variant magazines** above the belt (the ones
+firing this round highlighted), the conveyed sub-layers and the block/cartons in
+**recipe colours**, and a **discharge-stream strip** under the timeline. The
+**per-magazine refill table** and operator-load warning are the same analytic
+checks as the other modes, on each variant's per-batch draw. Timing is unchanged
+— sequencing only sets *which variant* each drop is. If the recipe doesn't sum to
+the selected carton the chip turns red and the canvas falls back to the uniform
+schematic (throughput stays live, geometry-only).
+
+### Column block (continuous belt + 5×3 waiting) — a 5th operating mode
+
+The same column case on a **continuous belt** instead of the discrete-round build
+above. The belt runs nonstop (drops overlap motion, freezing only for the
+`pushesPerCycle` synchronized pushes) and a **waiting + station double-buffer**
+holds a full 5×3 / 5×5 block: while the robots place the **current** block from the
+station (5×1 columns), the belt already builds the **next** block in the waiting
+buffer. So throughput is the *continuous* logic — the slower of the two stages:
+
+```
+beltSet  = robots · cartonSize · moveTime  +  pushesPerCycle · tPush   (one shared belt, drops overlap motion)
+robotSet = cols · placeTime                                            (robots place in parallel)
+cycle    = max(beltSet, robotSet)            [for `robots` cartons; double-buffered]
+```
+
+With the default timings that's **≈93 s/set → ~232 cartons-h (15er, belt-bound)**
+and **≈153 s → ~141/h (25er)** — raise the **belt speed** (lower move time) to push
+it toward the robot floor (`cols·placeTime`). It shares the column geometry,
+recipe presets, magazine sequencing and refill table with the bespoke
+`Column-build variant`; the two run side by side so you can compare the
+partial-overlap and continuous approaches. Same `runColumnBuild(cfg)` model,
+selected by `cfg.handoff === 'columnSync'`.
+
 ### Alternative strategy (discussed, not implemented)
 
 **Block drop** — when a row's variants happen to sit at adjacent magazines in
@@ -162,7 +250,7 @@ so the whole machine can be drawn full-size.
 
 - `index.html` — layout & controls
 - `app.js` — model + simulation + rendering (model is unit-testable under Node:
-  `require('./app.js')` exposes `runSimulation`, `spreadSequence`, `defaultCfg`)
+  `require('./app.js')` exposes `runSimulation`, `runColumnBuild`, `spreadSequence`, `defaultCfg`)
 - `style.css` — styling
 - `magazine-sequencing-simulator.standalone.html` — single-file build (model, UI,
   and styles inlined)
