@@ -211,10 +211,17 @@ export function deriveDemand(layout: Layout, variants: readonly VariantSpec[]): 
     const reasons: string[] = [];
 
     const perLaneCap = v.height === 2 ? inv.map((i) => i.doubleSlots) : inv.map((i) => i.singleCapacity);
-    const maxOneLane = Math.max(...perLaneCap);
-    const needsBothLanes = v.count > maxOneLane;
+    // Compare against the SMALLER lane, not the larger. A variant on a single
+    // magazine lands in whichever lane its run happens to occupy, and nothing
+    // downstream steers it, so it is only safely placeable when EITHER lane
+    // could take it. Using the larger capacity here silently emits plans that
+    // fail whenever the split is asymmetric -- which it is at every odd D.
+    const worstLane = Math.min(...perLaneCap);
+    const needsBothLanes = v.count > worstLane;
     if (needsBothLanes)
-      reasons.push(`${v.count} pieces exceed the ${maxOneLane} a single lane can hold, so it must reach both lanes`);
+      reasons.push(
+        `${v.count} pieces exceed the ${worstLane} the smaller lane can hold, so it must reach both lanes`,
+      );
 
     // Only single-high pieces can stack; a double occupies its slot alone.
     let needsSelfStack = false;
