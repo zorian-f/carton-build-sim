@@ -1,0 +1,19 @@
+{
+  "name": "carton-build-sim",
+  "version": "2.0.0-dev",
+  "private": true,
+  "type": "module",
+  "description": "Sequencing model for the mixed-carton build cell: one sectioned conveyor, 2-high stacking, 14 assignable magazines.",
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "engines": {
+    "node": ">=22.6"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.2",
+    "typescript": "^5.7.0"
+  }
+}

@@ -9,3 +9,4 @@
 # Node (only used for headless syntax/model checks; none committed)
 node_modules/
 npm-debug.log*
+node_modules/
