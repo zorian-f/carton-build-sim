@@ -1,0 +1,17 @@
+{
+  // Browser build. Node runs the model by stripping types, but a browser
+  // cannot, so this config emits real JS to dist/ and rewrites the .ts import
+  // specifiers to .js on the way out — which is why the source can keep using
+  // extensioned imports that Node requires.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rewriteRelativeImportExtensions": true,
+    "outDir": "dist",
+    "rootDir": "src",
+    "target": "es2022",
+    "lib": ["es2022", "dom"],
+    "sourceMap": true
+  },
+  "include": ["src/**/*.ts"]
+}

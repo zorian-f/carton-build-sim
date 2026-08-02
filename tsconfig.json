@@ -18,5 +18,9 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"]
+  // The model, its tests and the scripts run under Node and get NO dom lib —
+  // so a DOM reference leaking into the model is a compile error rather than
+  // something discovered when the SCL port or a headless run needs it. The
+  // viz is checked separately by tsconfig.build.json, which adds dom.
+  "include": ["src/model/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
 }

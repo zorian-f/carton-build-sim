@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixed-Carton Build Cell — v2 sectioned conveyor</title>
+<style>
+  :root {
+    --ink: #1b2430; --muted: #6b7889; --line: #dfe4ea;
+    --bg: #f6f8fa; --panel: #fff; --ok: #1e8449; --bad: #c0392b; --warn: #8a6d1f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--ink); background: var(--bg); }
+  header { padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 17px; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
+  .wrap { display: grid; grid-template-columns: 320px 1fr; gap: 16px; padding: 16px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .panel h2 { margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .panel + .panel { margin-top: 14px; }
+  label.row { display: grid; grid-template-columns: 1fr 78px; gap: 8px; align-items: center; margin-bottom: 8px; }
+  label.row span { font-size: 13px; }
+  input, select, button { font: inherit; padding: 5px 7px; border: 1px solid var(--line); border-radius: 5px; background: #fff; color: inherit; }
+  button { cursor: pointer; }
+  button:hover { background: #eef2f6; }
+  .variant { display: grid; grid-template-columns: 52px 62px 1fr 28px; gap: 6px; margin-bottom: 6px; }
+  .tiny { padding: 2px 6px; color: var(--muted); }
+  .sum { margin: 8px 0 0; padding: 6px 8px; border-radius: 5px; font-size: 12.5px; font-weight: 600; }
+  .sum.ok { background: #e8f6ec; color: var(--ok); }
+  .sum.bad { background: #fdecea; color: var(--bad); }
+  #stage { width: 100%; height: 560px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: block; cursor: grab; }
+  #stage:active { cursor: grabbing; }
+  .bar { display: flex; gap: 10px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .bar input[type=range] { flex: 1; min-width: 160px; }
+  #cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 10px; margin-top: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .card .k { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .card .v { font-size: 21px; font-weight: 650; margin: 2px 0; }
+  .card .s { font-size: 11.5px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  ul#warnings { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--warn); }
+  ul#warnings li.ok { color: var(--ok); }
+  #error { display: none; background: #fdecea; color: var(--bad); border: 1px solid #f5c6c2; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+  #error span { color: #7d3c37; }
+  .armbtn { padding: 3px 9px; border-radius: 5px; font-size: 12px; }
+  .armbtn.on { background: #e8f6ec; color: var(--ok); border-color: #b7e0c4; }
+  .armbtn.off { background: #fdecea; color: var(--bad); border-color: #f5c6c2; }
+  .legend { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .legend b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mixed-Carton Build Cell — sectioned conveyor, 2-high stacking</h1>
+  <p>One conveyor · sections of 2 (lanes A/B) · 7 magazine pairs on the refill walk A1 B1 A2 B2 … · doubles protrude and leave the L-pick on top</p>
+</header>
+
+<div class="wrap">
+  <div>
+    <div class="panel">
+      <h2>Carton &amp; recipe</h2>
+      <label class="row"><span>Carton</span><select id="carton"></select></label>
+      <div id="variants"></div>
+      <button id="add" class="tiny">+ variant</button>
+      <div class="sum" id="volume"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Cell</h2>
+      <label class="row"><span>Robots</span><input type="number" id="robots" min="1" max="12" step="1"></label>
+      <label class="row"><span>Magazine pairs</span><input type="number" id="pairs" min="2" max="12" step="1"></label>
+      <label class="row"><span>posPitch <small>(whole sections)</small></span><input type="number" id="posPitch" min="1" max="6" step="1"></label>
+      <label class="row"><span>gapMin <small>(settle)</small></span><input type="number" id="gapMin" min="1" max="5" step="1"></label>
+    </div>
+
+    <div class="panel">
+      <h2>Arming <small>(click to fault a robot)</small></h2>
+      <div id="robots-arm" class="bar"></div>
+      <div class="legend">A disarmed robot's pieces are drawn as dashed outlines — the schedule for every other robot is unchanged.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Magazine allocation</h2>
+      <div id="alloc"></div>
+    </div>
+  </div>
+
+  <div>
+    <div id="error"></div>
+    <canvas id="stage"></canvas>
+    <div class="bar">
+      <button id="play">▶ play</button>
+      <button id="reset">⏮ reset</button>
+      <button id="fit">⤢ fit</button>
+      <span id="tau" style="color:var(--muted);font-variant-numeric:tabular-nums"></span>
+      <input type="range" id="scrub" min="0" max="100" step="1" value="0">
+      <input type="range" id="speed" min="1" max="30" step="1" value="4" style="max-width:110px">
+      <span id="speedv" style="color:var(--muted)">4×</span>
+    </div>
+    <div class="legend">
+      <b>Drag</b> to pan, <b>scroll</b> to zoom. Magazines flash as they fire.
+      A <b>double-high</b> SKU is drawn full slot height with a centre line; two <b>stacked singles</b> are drawn as two half-height pieces.
+    </div>
+
+    <div id="cards"></div>
+
+    <div class="panel" style="margin-top:14px">
+      <h2>Warnings &amp; forced capabilities</h2>
+      <ul id="warnings"></ul>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="./dist/viz/main.js"></script>
+</body>
+</html>

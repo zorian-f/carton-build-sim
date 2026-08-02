@@ -6,9 +6,11 @@
   "description": "Sequencing model for the mixed-carton build cell: one sectioned conveyor, 2-high stacking, 14 assignable magazines.",
   "scripts": {
     "test": "node --test",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.build.json --noEmit",
     "check": "npm run typecheck && npm test && node scripts/golden.ts --check",
-    "golden": "node scripts/golden.ts"
+    "golden": "node scripts/golden.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "serve": "node scripts/serve.ts"
   },
   "engines": {
     "node": ">=22.6"
